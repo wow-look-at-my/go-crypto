@@ -10,12 +10,10 @@ import (
 	stdecdh "crypto/ecdh"
 	"crypto/fips140"
 	"crypto/mlkem"
-	_ "embed"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
-	"strings"
 
 	"golang.org/x/crypto/ssh/internal/sntrup761"
 )
@@ -181,12 +179,6 @@ func (k *hybridKex) Server(c packetConn, rand io.Reader, magics *handshakeMagics
 	return result, nil
 }
 
-// oakleyGroup18 is the group called diffie-hellman-group18-sha512 in RFC 8268
-// and Oakley a later group in RFC 3526.
-//
-//go:embed group18.hex
-var oakleyGroup18 string
-
 func init() {
 	kexAlgoMap[KeyExchangeMLKEM768P256] = &hybridKex{mlkem768, stdecdh.P256(), crypto.SHA256}
 	if fips140.Enabled() {
@@ -194,10 +186,7 @@ func init() {
 	}
 	kexAlgoMap[KeyExchangeSNTRUP761X25519] = &hybridKex{sntrup, stdecdh.X25519(), crypto.SHA512}
 	kexAlgoMap[KeyExchangeSNTRUP761X25519OpenSSH] = kexAlgoMap[KeyExchangeSNTRUP761X25519]
-	p, ok := new(big.Int).SetString(strings.Join(strings.Fields(oakleyGroup18), ""), 16)
-	if !ok {
-		panic("ssh: the prime of group 18 is broken")
-	}
+	p, _ := new(big.Int).SetString(oakleyGroup18, 16)
 	kexAlgoMap[KeyExchangeDH18SHA512] = &dhGroup{
 		g: big.NewInt(2), p: p, pMinus1: new(big.Int).Sub(p, bigOne), hashFunc: crypto.SHA512,
 	}
