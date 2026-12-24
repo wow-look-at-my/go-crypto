@@ -29,14 +29,19 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	text, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return text
+}
+
 // makeKey has the installed ssh-keygen make a key of a type.
 func makeKey(t *testing.T, path, keyType string) ssh.Signer {
 	t.Helper()
 	out, err := exec.Command("ssh-keygen", "-q", "-t", keyType, "-N", "", "-f", path).CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	text, err := os.ReadFile(path)
-	require.NoError(t, err)
-	signer, err := ssh.ParsePrivateKey(text)
+	signer, err := ssh.ParsePrivateKey(readFile(t, path))
 	require.NoError(t, err)
 	return signer
 }
@@ -165,7 +170,7 @@ func TestTheAgentIsForwarded(t *testing.T) {
 		if !compat {
 			assert.Equal(t, "auth-agent-req@openssh.com", request)
 		} else if slices.Contains(installed(t, "key-plain"), ssh.KeyAlgoMLDSA87P384) {
-			// The release that brought this key has the names of RFC 9987 too.
+			// An OpenSSH with this key has the names of RFC 9987 too.
 			assert.Equal(t, "agent-req", request)
 		}
 

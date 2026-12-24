@@ -1,5 +1,6 @@
 #!/bin/sh
-# Makes the files of this directory: make.sh SSH-KEYGEN SK-DUMMY.
+# Makes the files of this directory: make.sh SSH-KEYGEN SK-DUMMY. ssh-keygen is of the development source of OpenSSH
+# after 10.6p2, and SK-DUMMY is the sk-dummy.so that its tests build. The files webauthn.* are of its tests.
 set -eu
 keygen=$1
 export SSH_SK_PROVIDER="$2"
