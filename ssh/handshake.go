@@ -852,6 +852,12 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 			return err
 		}
 	}
+	if isClient && firstKeyExchange && t.config.OpenSSHCompat && slices.Contains(serverInit.KexAlgos, "ext-info-s") {
+		extInfo := &extInfoMsg{NumExtensions: 1, Payload: appendString(appendString(nil, extInfoInAuth), "0")}
+		if err := t.conn.writePacket(Marshal(extInfo)); err != nil {
+			return err
+		}
+	}
 
 	if packet, err := t.conn.readPacket(); err != nil {
 		return err

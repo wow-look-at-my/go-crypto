@@ -13,6 +13,60 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestExtensionsGoBothWays(t *testing.T) {
+	announce := func(values ...string) *extInfoMsg {
+		info := &extInfoMsg{NumExtensions: uint32(len(values) / 2)}
+		for _, value := range values {
+			info.Payload = appendString(info.Payload, value)
+		}
+		return info
+	}
+	for _, test := range []struct {
+		what          string
+		compat        bool
+		first, second *extInfoMsg
+		request       string
+	}{
+		{"at first", true, announce(extAgentForward, "0"), announce("x", "y"), "agent-req"},
+		{"another version", true, announce(extAgentForward, "1"), announce("x", "y"), agentForwardRequestOpenSSH},
+		{"too late", true, announce("x", "y"), announce(extAgentForward, "0"), agentForwardRequestOpenSSH},
+		{"with the defaults", false, announce(extAgentForward, "0"), announce("x", "y"), agentForwardRequestOpenSSH},
+	} {
+		t.Run(test.what, func(t *testing.T) {
+			address := newPeer(t, func(p *peer) { p.init.KexAlgos = append(p.init.KexAlgos, "ext-info-s") }, func(p *peer) error {
+				if err := errors.Join(p.start(), p.send(test.first)); err != nil {
+					return err
+				}
+				if test.compat {
+					var info extInfoMsg
+					if err := p.receive(&info); err != nil {
+						return err
+					}
+					if want := announce(extInfoInAuth, "0"); info.NumExtensions != 1 || string(info.Payload) != string(want.Payload) {
+						return errors.New("the client announced something else")
+					}
+				}
+				var service serviceRequestMsg
+				if err := errors.Join(p.receive(&service), p.send(&serviceAcceptMsg{service.Service})); err != nil {
+					return err
+				}
+				if _, err := p.request("none", nil); err != nil {
+					return err
+				}
+				if err := errors.Join(p.send(test.second), p.success()); err != nil {
+					return err
+				}
+				return p.serve()
+			})
+			config := peerConfig()
+			config.OpenSSHCompat = test.compat
+			client := dialPeer(t, address, config)
+			assert.Equal(t, test.request, client.AgentForwardRequest())
+			askPeer(t, client, 1000)
+		})
+	}
+}
+
 // lostSigner is a key whose device is gone.
 type lostSigner struct{ Signer }
 

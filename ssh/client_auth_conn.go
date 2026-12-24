@@ -99,7 +99,7 @@ func (a *authConn) addExtensions(packet []byte) error {
 		}
 		payload = rest
 		switch string(name) {
-		case extHostBound, extPing:
+		case extHostBound, extPing, extAgentForward:
 			// Only the first message can turn these on.
 			if a.extInfos > 1 {
 				continue
@@ -110,10 +110,13 @@ func (a *authConn) addExtensions(packet []byte) error {
 	return nil
 }
 
-// The extensions of OpenSSH that a server announces with the value 0.
+// The extensions that OpenSSH announces with the first value.
 const (
-	extHostBound = "publickey-hostbound@openssh.com"
-	extPing      = "ping@openssh.com"
+	extHostBound    = "publickey-hostbound@openssh.com"
+	extPing         = "ping@openssh.com"
+	extAgentForward = "agent-forward"
+	// extInfoInAuth is from a client that takes a second message from the server.
+	extInfoInAuth = "ext-info-in-auth@openssh.com"
 )
 
 // clientConfig returns the config of the client that authenticates over c.

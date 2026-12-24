@@ -13,6 +13,8 @@ The module keeps the name `golang.org/x/crypto`. A program uses the fork with a 
 - new keys after a time (`Config.RekeyInterval`)
 - host-based sign-in, a change of the password, host-bound signatures and the GSSAPI key exchanges (`HostbasedCallback` and the fields of `ClientConfig`)
 - idle limits for channels (`Client.SetChannelTimeouts`), and `Client.Ping`
+- the key types `ssh-mldsa87-p384` and `sk-ecdsa-sha2-nistp384@openssh.com`, and the signatures that a web browser makes with a security key
+- agent forwarding by the names of RFC 9987
 - patience with old and unusual servers (`Config.OpenSSHCompat`)
 
 The defaults are those of upstream. Run the tests with `go test ./...`, as a user other than root and with OpenSSH installed. Do not run `go-toolchain` here: it rewrites the files of upstream.

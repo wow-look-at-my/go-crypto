@@ -199,7 +199,12 @@ func (c *Client) NewSession() (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSession(ch, in)
+	session, err := newSession(ch, in)
+	if err != nil {
+		return nil, err
+	}
+	session.agentForwardRequest = c.AgentForwardRequest()
+	return session, nil
 }
 
 // Ping sends data that the server sends back. The error is ErrNoPing for a server that announced no ping@openssh.com.
@@ -209,6 +214,19 @@ func (c *Client) Ping(data []byte) error {
 		return ErrNoPing
 	}
 	return conn.mux.sendMessage(pingMsg{string(data)})
+}
+
+const agentForwardRequestOpenSSH = "auth-agent-req@openssh.com"
+
+// AgentForwardRequest returns the name of the channel request that asks the
+// server to forward the agent. With OpenSSHCompat, that is the name of RFC 9987
+// for a server that announced it.
+func (c *Client) AgentForwardRequest() string {
+	conn, ok := c.Conn.(*connection)
+	if ok && conn.openSSHCompat() && string(conn.extensions[extAgentForward]) == "0" {
+		return "agent-req"
+	}
+	return agentForwardRequestOpenSSH
 }
 
 func (c *Client) handleGlobalRequests(incoming <-chan *Request) {
