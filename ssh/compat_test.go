@@ -47,7 +47,7 @@ func TestAMessageNobodyKnowsIsAnsweredAndTheConnectionStays(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		require.Fail(t, "the host got no answer")
 	}
-	ask(t, client, 1000)
+	askPeer(t, client, 1000)
 }
 
 func TestAHostCanGoALittleOverTheWindow(t *testing.T) {
@@ -100,24 +100,36 @@ func TestAHostCanGoALittleOverTheWindow(t *testing.T) {
 }
 
 func TestAnOldHostGetsWhatItCanDo(t *testing.T) {
-	offers := func(version string) []string {
-		config := Config{}
+	transportTo := func(version string, compat bool) *handshakeTransport {
+		config := Config{OpenSSHCompat: compat}
 		config.SetDefaults()
-		return (&handshakeTransport{config: &config, serverVersion: []byte(version)}).keyExchanges()
+		return &handshakeTransport{config: &config, serverVersion: []byte(version)}
 	}
+	offers := func(version string) []string { return transportTo(version, true).compatKeyExchanges() }
+	assert.Contains(t, transportTo("SSH-2.0-OpenSSH_6.5", false).compatKeyExchanges(), keyExchangeCurve25519LibSSH)
 	for version, want := range map[string]bool{
 		"SSH-2.0-OpenSSH_6.5": false, "SSH-2.0-OpenSSH_6.6p1 Debian-4": false, "SSH-2.0-OpenSSH_6.6.1p1": true,
 		"SSH-2.0-OpenSSH_9.6": true, "SSH-1.99-OpenSSH_6.6": false,
 	} {
-		assert.Equal(t, want, strings.Contains(strings.Join(offers(version), ","), KeyExchangeCurve25519LibSSH), version)
+		assert.Equal(t, want, strings.Contains(strings.Join(offers(version), ","), keyExchangeCurve25519LibSSH), version)
 	}
-	algs := &NegotiatedAlgorithms{Read: DirectionAlgorithms{Cipher: "aes256-ctr", MAC: "hmac-sha2-512"}}
-	algs.Write = algs.Read
-	assert.EqualValues(t, 4096, (&handshakeTransport{serverVersion: []byte("SSH-2.0-Cisco-1.25")}).groupBits(algs))
-	assert.Equal(t, algs.groupBits(), (&handshakeTransport{serverVersion: []byte("SSH-2.0-OpenSSH_9.6")}).groupBits(algs))
+	for _, test := range []struct {
+		read, write DirectionAlgorithms
+		want        uint32
+	}{
+		{DirectionAlgorithms{Cipher: InsecureCipherTripleDESCBC}, DirectionAlgorithms{Cipher: InsecureCipherTripleDESCBC}, 2048},
+		{DirectionAlgorithms{Cipher: CipherAES128GCM}, DirectionAlgorithms{Cipher: InsecureCipherTripleDESCBC}, 3072},
+		{DirectionAlgorithms{Cipher: CipherAES128CTR, MAC: HMACSHA1}, DirectionAlgorithms{Cipher: CipherAES128GCM}, 7680},
+		{DirectionAlgorithms{Cipher: CipherAES128GCM}, DirectionAlgorithms{Cipher: CipherChaCha20Poly1305}, 8192},
+	} {
+		algs := &NegotiatedAlgorithms{Read: test.read, Write: test.write}
+		assert.Equal(t, test.want, transportTo("SSH-2.0-OpenSSH_9.6", true).compatGroupBits(algs))
+		assert.Equal(t, min(test.want, 4096), transportTo("SSH-2.0-Cisco-1.25", true).compatGroupBits(algs))
+		assert.EqualValues(t, 2048, transportTo("SSH-2.0-OpenSSH_9.6", false).compatGroupBits(algs))
+	}
 
 	long := strings.Repeat("words of the owner ", 100)
-	version, err := readVersion(strings.NewReader(long + "\r\nSSH-2.0-host\r\n"))
+	version, err := readVersionLine(strings.NewReader(long+"\r\nSSH-2.0-host\r\n"), compatMaxVersionBytes)
 	require.NoError(t, err)
 	assert.Equal(t, "SSH-2.0-host", string(version))
 }
@@ -132,7 +144,7 @@ func TestAnAcceptedServiceNeedsNoName(t *testing.T) {
 		}
 		return errors.Join(p.success(), p.serve())
 	})
-	ask(t, dialPeer(t, address, peerConfig()), 1000)
+	askPeer(t, dialPeer(t, address, peerConfig()), 1000)
 }
 
 func TestAWayThatTheHostTakesBackIsNotTriedAgain(t *testing.T) {
@@ -159,8 +171,8 @@ func TestARefusedTicketLeavesTheOtherWaysTheirAnswers(t *testing.T) {
 		OID []byte `sshtype:"60"`
 	}{krb5OID}
 	for _, refusals := range [][]any{
-		{&gssapiErrorMsg{Major: 1, Minor: 2, Message: "no ticket"}}, {&gssapiErrorTokenMsg{[]byte("token")}},
-		{&gssapiErrorMsg{Message: "no ticket"}, &gssapiErrorTokenMsg{[]byte("token")}},
+		{&userAuthGSSAPIError{MajorStatus: 1, MinorStatus: 2, Message: "no ticket"}}, {&userAuthGSSAPIErrTok{[]byte("token")}},
+		{&userAuthGSSAPIError{Message: "no ticket"}, &userAuthGSSAPIErrTok{[]byte("token")}},
 	} {
 		address := newPeer(t, nil, func(p *peer) error {
 			if err := p.welcome("gssapi-with-mic", "password"); err != nil {
@@ -185,7 +197,7 @@ func TestARefusedTicketLeavesTheOtherWaysTheirAnswers(t *testing.T) {
 			}
 			return errors.Join(p.success(), p.serve())
 		})
-		ask(t, dialPeer(t, address, peerConfig(GSSAPIWithMICAuthMethod(&fakeGSS{}, "here"), Password("right"))), 1000)
+		askPeer(t, dialPeer(t, address, peerConfig(GSSAPIWithMICAuthMethod(&fakeGSS{}, "here"), Password("right"))), 1000)
 	}
 }
 
@@ -214,7 +226,7 @@ func TestABusyConnectionGetsItsNewKeys(t *testing.T) {
 			return err
 		}
 		for range 10 * chanSize {
-			if err := p.send(&pingMsg{[]byte("x")}); err != nil {
+			if err := p.send(&pingMsg{"x"}); err != nil {
 				return err
 			}
 		}
@@ -227,7 +239,7 @@ func TestABusyConnectionGetsItsNewKeys(t *testing.T) {
 	channel, requests, err := client.OpenChannel("session", nil)
 	require.NoError(t, err)
 	go DiscardRequests(requests)
-	raw := client.Conn.(*connection).transport
+	raw := client.Conn.(*connection).transport.(*handshakeTransport)
 	raw.requestKeyExchange()
 	written := make(chan error, 1)
 	go func() {

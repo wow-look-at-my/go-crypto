@@ -52,11 +52,11 @@ func TestAMessageThatBreaksTheRulesEndsTheConnection(t *testing.T) {
 		{[]any{confirm, &windowAdjustMsg{AdditionalBytes: 1<<32 - 1}}, "invalid window update"},
 		{[]any{confirm, data(msgChannelRequest, 0, 0, 0, 9)}, "unmarshal error"},
 		{[]any{confirm, data(msgChannelWindowAdjust, 1)}, "short read"},
-		{[]any{&channelCloseMsg{99}}, "unexpected message type"},
+		{[]any{&channelCloseMsg{99}}, "invalid channel 99"},
 		{[]any{[]byte{msgChannelData, 0}}, "parse error"},
 		{[]any{[]byte{msgGlobalRequest, 0}}, "unmarshal error"},
 		{[]any{[]byte{msgChannelOpen}}, "unmarshal error"},
-		{[]any{[]byte{msgPing, 1}}, "bad ping@openssh.com message"},
+		{[]any{[]byte{msgPing, 1}}, "unmarshal ping@openssh.com message"},
 		{[]any{[]byte{msgKexInit, 1}}, "short read"},
 		{[]any{[]byte{msgNewKeys}}, "bogus newkeys"},
 		{[]any{&disconnectMsg{Reason: 11, Message: "good night"}}, "good night"},
@@ -128,7 +128,7 @@ func TestAMessageThatNobodyWaitsForIsDropped(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		require.Fail(t, "the host got no answers")
 	}
-	ask(t, client, 1000)
+	askPeer(t, client, 1000)
 	ok, _, err := client.SendRequest("no answer", false, nil)
 	require.NoError(t, err)
 	assert.False(t, ok)
@@ -179,15 +179,6 @@ func TestTheHostSaysNoToARequest(t *testing.T) {
 	assert.Error(t, err, "a channel that closed answered")
 	_, err = channel.Write(make([]byte, 100))
 	assert.Error(t, err)
-}
-
-// serveNothing reads until the client is gone.
-func serveNothing(p *peer) error {
-	for {
-		if _, err := p.readPacket(); err != nil {
-			return nil
-		}
-	}
 }
 
 func TestTheHostSpeaksOutOfTurnInTheSignIn(t *testing.T) {

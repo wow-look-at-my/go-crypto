@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -92,7 +93,7 @@ func (fakeGSSServer) VerifyMIC(message, mic []byte) error { return checkMIC(mess
 func (fakeGSSServer) DeleteSecContext() error             { return nil }
 
 func TestGSSAPISignsIn(t *testing.T) {
-	address := cryptoServer(t, func(c *ServerConfig) {
+	address := echoServer(t, func(c *ServerConfig) {
 		c.GSSAPIWithMICConfig = &GSSAPIWithMICConfig{
 			AllowLogin: func(_ ConnMetadata, name string) (*Permissions, error) {
 				if name != "ada" {
@@ -122,7 +123,7 @@ func TestAHostCanRefuseGSSAPI(t *testing.T) {
 	}{
 		{[]any{&userAuthFailureMsg{Methods: []string{"none"}}}, "unable to authenticate"},
 		{[]any{&serviceAcceptMsg{"x"}}, "unexpected message type"},
-		{[]any{oid, &gssapiTokenMsg{[]byte("nonsense")}}, "no such token"},
+		{[]any{oid, &userAuthGSSAPIToken{[]byte("nonsense")}}, "no such token"},
 		{[]any{oid, &userAuthFailureMsg{Methods: []string{"none"}}}, "unable to authenticate"},
 		{[]any{oid, &serviceAcceptMsg{"x"}}, "unexpected message type"},
 	} {
@@ -145,21 +146,25 @@ func TestAHostCanRefuseGSSAPI(t *testing.T) {
 }
 
 // replyGSS is the host side of a GSSAPI key exchange. The host key is left out when showKey is false.
-func replyGSS(method gssMethod, showKey bool) func(p *peer, x *kexRun, packet []byte) (*kexResult, error) {
-	return func(p *peer, x *kexRun, packet []byte) (*kexResult, error) {
-		start, group := method.start, []byte(nil)
+func replyGSS(method gssMethod, showKey bool) func(p *peer, magics *handshakeMagics) (*kexResult, error) {
+	return func(p *peer, magics *handshakeMagics) (*kexResult, error) {
+		packet, err := p.readPacket()
+		if err != nil {
+			return nil, err
+		}
+		start, group := method.newShare, []byte(nil)
 		if start == nil {
-			var request kexGroupRequestMsg
-			if err := Unmarshal(packet, &request); err != nil {
+			if packet[0] != msgKexGSSGroupRequest {
+				return nil, unexpectedMessageError(msgKexGSSGroupRequest, packet[0])
+			}
+			group14 := kexAlgoMap[KeyExchangeDH14SHA256].(*dhGroup)
+			answer := Marshal(&kexDHGexGroupMsg{group14.p, group14.g})
+			answer[0] = msgKexGSSGroup
+			start, group = group14.newGSSShare, slices.Concat(packet[1:], answer[1:])
+			if err := p.send(answer); err != nil {
 				return nil, err
 			}
-			answer := kexGroupMsg{group14.p, group14.g}
-			if err := x.send(msgKexGSSGroup, &answer); err != nil {
-				return nil, err
-			}
-			start, group = group14.start, append(Marshal(&request)[1:], Marshal(&answer)[1:]...)
-			var err error
-			if packet, err = x.conn.readPacket(); err != nil {
+			if packet, err = p.readPacket(); err != nil {
 				return nil, err
 			}
 		}
@@ -195,9 +200,12 @@ func replyGSS(method gssMethod, showKey bool) func(p *peer, x *kexRun, packet []
 		if err != nil {
 			return nil, err
 		}
-		h := x.exchangeHash(method.hash, hostKey, group, init.Share, half.public, secret)
-		return &kexResult{H: h, K: secret, Hash: method.hash}, p.send(&kexGSSCompleteMsg{
-			Share: half.public, MIC: fakeMIC(h), HasToken: true, Rest: wireString([]byte("welcome")),
+		h := method.hash.New()
+		magics.write(h)
+		h.Write(slices.Concat(wireString(hostKey), group, wireString(init.Share), wireString(half.public), secret))
+		H := h.Sum(nil)
+		return &kexResult{H: H, K: secret, Hash: method.hash}, p.send(&kexGSSCompleteMsg{
+			Share: half.public, MIC: fakeMIC(H), HasToken: true, Rest: wireString([]byte("welcome")),
 		})
 	}
 }
@@ -242,22 +250,20 @@ func TestEveryGSSAPIKeyExchangeSignsIn(t *testing.T) {
 				return errors.New("GSSAPI proves the host, so nobody asks for its key")
 			}
 			client := dialPeer(t, address, config)
-			ask(t, client, 1000)
+			askPeer(t, client, 1000)
 			assert.Equal(t, 1, gss.deleted, "the context outlived the sign-in")
-			hash, signature := client.HostKeyProof()
-			assert.Equal(t, client.SessionID(), hash)
-			assert.Empty(t, signature)
+			assert.Empty(t, client.Conn.(HandshakeMetadata).HostKeySignature())
 			if showKey {
-				assert.Equal(t, host.signer.PublicKey().Marshal(), client.HostKey().Marshal())
+				assert.Equal(t, host.signer.PublicKey().Marshal(), client.Conn.(HandshakeMetadata).HostKey().Marshal())
 			} else {
-				assert.Nil(t, client.HostKey())
+				assert.Nil(t, client.Conn.(HandshakeMetadata).HostKey())
 			}
 
 			before := keysOf(client)
 			_, _, err := client.SendRequest("rekey", true, nil)
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return keysOf(client) != before }, 10*time.Second, time.Millisecond)
-			ask(t, client, 1000)
+			askPeer(t, client, 1000)
 			assert.Equal(t, 2, gss.started)
 			assert.Equal(t, 2, gss.deleted)
 		})
@@ -266,7 +272,7 @@ func TestEveryGSSAPIKeyExchangeSignsIn(t *testing.T) {
 
 func TestAGSSAPIKeyExchangeCanFail(t *testing.T) {
 	method := gssMethods[3]
-	share := make([]byte, curve25519Size)
+	share := make([]byte, 32)
 	share[0] = 9
 	early := &kexGSSCompleteMsg{Share: share, MIC: []byte("x")}
 	last := &kexGSSCompleteMsg{Share: share, MIC: []byte("x"), HasToken: true, Rest: wireString([]byte("welcome"))}
@@ -296,7 +302,10 @@ func TestAGSSAPIKeyExchangeCanFail(t *testing.T) {
 			}
 			err := failPeer(t, config, func(p *peer) {
 				p.init.KexAlgos[0] = method.name + gssSuffix()
-				p.reply = func(p *peer, _ *kexRun, _ []byte) (*kexResult, error) {
+				p.reply = func(p *peer, _ *handshakeMagics) (*kexResult, error) {
+					if _, err := p.readPacket(); err != nil {
+						return nil, err
+					}
 					for _, reply := range test.replies {
 						if err := p.send(reply); err != nil {
 							return nil, err

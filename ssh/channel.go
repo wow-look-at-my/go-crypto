@@ -378,7 +378,7 @@ func (ch *channel) handleData(packet []byte) error {
 
 func (c *channel) adjustWindow(adj uint32) error {
 	c.windowMu.Lock()
-	// Since myConsumed and myWindow are managed on our side. It can never exceed the initial window setting by more than a peer may exceed the window, we don't worry about overflow.
+	// Since myConsumed and myWindow are managed on our side, and can never exceed the initial window setting by much.
 	c.myConsumed += adj
 	var sendAdj uint32
 	if (channelWindowSize-int64(c.myWindow) > 3*channelMaxPacket) ||

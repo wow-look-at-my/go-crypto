@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package ssh
+package inflate
 
 import (
 	"bytes"
@@ -13,6 +13,27 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// limit is the most that one packet holds.
+const limit = 256 * 1024
+
+// deflater makes what one packet after the other carries.
+type deflater struct {
+	out bytes.Buffer
+	zip *zlib.Writer
+}
+
+func (d *deflater) process(payload []byte) ([]byte, error) {
+	d.out.Reset()
+	if d.zip == nil {
+		d.zip = zlib.NewWriter(&d.out)
+	}
+	if _, err := d.zip.Write(payload); err != nil {
+		return nil, err
+	}
+	err := d.zip.Flush()
+	return d.out.Bytes(), err
+}
 
 // samples have long matches, short codes and noise.
 func samples(random *rand.Rand) [][]byte {
@@ -30,12 +51,12 @@ func samples(random *rand.Rand) [][]byte {
 
 func TestOneStreamCarriesEveryPacket(t *testing.T) {
 	random := rand.New(rand.NewSource(1))
-	out, in := newDeflater(), new(inflater)
+	out, in := new(deflater), new(Stream)
 	for range 5 {
 		for _, sample := range samples(random) {
 			packed, err := out.process(sample)
 			require.NoError(t, err)
-			got, err := in.process(packed)
+			got, err := in.Expand(packed, limit)
 			require.NoError(t, err)
 			require.True(t, bytes.Equal(sample, got))
 		}
@@ -52,10 +73,10 @@ func TestAStreamCanBreakAnywhere(t *testing.T) {
 		_, err = zip.Write(want)
 		require.NoError(t, err)
 		require.NoError(t, zip.Flush())
-		in := new(inflater)
+		in := new(Stream)
 		var got []byte
 		for packed.Len() > 0 {
-			part, err := in.process(packed.Next(1 + random.Intn(300)))
+			part, err := in.Expand(packed.Next(1+random.Intn(300)), limit)
 			require.NoError(t, err)
 			got = append(got, part...)
 		}
@@ -76,7 +97,7 @@ func TestBadCompressedDataIsAnError(t *testing.T) {
 		"too many literal codes":      append(zlibHeader, 0xfc, 0xff, 0xff, 0xff),
 		"a code that is too full":     append(zlibHeader, 0x04, 0xc0, 0x24, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24, 0x49),
 	} {
-		_, err := new(inflater).process(bad)
+		_, err := new(Stream).Expand(bad, limit)
 		assert.ErrorIs(t, err, errInflate, what)
 	}
 
@@ -85,20 +106,20 @@ func TestBadCompressedDataIsAnError(t *testing.T) {
 	zip := zlib.NewWriter(&packed)
 	_, _ = zip.Write([]byte("the end"))
 	require.NoError(t, zip.Close())
-	_, err := new(inflater).process(packed.Bytes())
+	_, err := new(Stream).Expand(packed.Bytes(), limit)
 	assert.ErrorContains(t, err, "after its end")
 
 	// A small packet cannot fill the memory.
-	bomb, err := newDeflater().process(make([]byte, 2*maxPacket))
+	bomb, err := new(deflater).process(make([]byte, 2*limit))
 	require.NoError(t, err)
 	require.Less(t, len(bomb), 4000)
-	_, err = new(inflater).process(bomb)
-	assert.ErrorContains(t, err, "too large")
+	_, err = new(Stream).Expand(bomb, limit)
+	assert.ErrorContains(t, err, "too much data")
 }
 
 func TestNoiseNeverBreaksTheInflater(t *testing.T) {
 	random := rand.New(rand.NewSource(3))
-	good, err := newDeflater().process(samples(random)[4])
+	good, err := new(deflater).process(samples(random)[4])
 	require.NoError(t, err)
 	for range 3000 {
 		bad := bytes.Clone(good[:random.Intn(len(good))])
@@ -107,14 +128,14 @@ func TestNoiseNeverBreaksTheInflater(t *testing.T) {
 				bad[random.Intn(len(bad))] = byte(random.Int())
 			}
 		}
-		in := new(inflater)
+		in := new(Stream)
 		for len(bad) > 0 {
 			n := 1 + random.Intn(len(bad))
-			out, err := in.process(bad[:n])
+			out, err := in.Expand(bad[:n], limit)
 			if err != nil {
 				break
 			}
-			require.LessOrEqual(t, len(out), maxPacket+300)
+			require.LessOrEqual(t, len(out), limit+300)
 			bad = bad[n:]
 		}
 	}

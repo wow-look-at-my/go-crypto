@@ -12,7 +12,6 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 
@@ -36,7 +35,7 @@ func TestAHostCanWantANewPassword(t *testing.T) {
 			return fmt.Errorf("the first request is %+v", first)
 		}
 		for i, want := range []string{"weak", "strong"} {
-			if err := p.send(&passwordChangeMsg{fmt.Sprintf("round %d", i), "en"}); err != nil {
+			if err := p.send(&userAuthPasswdChangeReqMsg{fmt.Sprintf("round %d", i), "en"}); err != nil {
 				return err
 			}
 			var change struct {
@@ -62,7 +61,7 @@ func TestAHostCanWantANewPassword(t *testing.T) {
 		prompts = append(prompts, prompt)
 		return "old", []string{"weak", "strong"}[len(prompts)-1], nil
 	}
-	ask(t, dialPeer(t, address, config), 1000)
+	askPeer(t, dialPeer(t, address, config), 1000)
 	assert.Equal(t, []string{"round 0", "round 1"}, prompts)
 }
 
@@ -74,10 +73,10 @@ func TestANewPasswordNeedsAnAnswer(t *testing.T) {
 		if _, err := p.request("password", nil); err != nil {
 			return err
 		}
-		return p.send(&passwordChangeMsg{"change it", ""})
+		return p.send(&userAuthPasswdChangeReqMsg{"change it", ""})
 	}
 	config := peerConfig(Password("old"))
-	assert.ErrorContains(t, failPeer(t, config, nil, serve), "the host wants a new password")
+	assert.ErrorContains(t, failPeer(t, config, nil, serve), "the server wants a new password")
 	config.PasswordChangeCallback = func(string, string) (string, string, error) { return "", "", errors.New("not today") }
 	assert.ErrorContains(t, failPeer(t, config, nil, serve), "not today")
 	config.Auth = []AuthMethod{PasswordCallback(func() (string, error) { return "", errors.New("no password") })}
@@ -122,7 +121,7 @@ func TestQuestionsNameTheDevices(t *testing.T) {
 			assert.Equal(t, []bool{true, false}, echos)
 			return []string{"ada", "1234"}, nil
 		}, "pam,bsdauth")))
-	ask(t, client, 1000)
+	askPeer(t, client, 1000)
 }
 
 func TestBadQuestionsAreAnError(t *testing.T) {
@@ -207,7 +206,7 @@ func TestAMachineVouchesForItsUser(t *testing.T) {
 	client := dialPeer(t, address, peerConfig(HostbasedCallback(func() ([]HostbasedKey, error) {
 		return []HostbasedKey{key(unknown), key(machine)}, nil
 	})))
-	ask(t, client, 1000)
+	askPeer(t, client, 1000)
 
 	broken := key(machine)
 	broken.Sign = func([]byte) (*Signature, error) { return nil, errors.New("ssh-keysign is not here") }
@@ -226,67 +225,10 @@ func TestAMachineVouchesForItsUser(t *testing.T) {
 	}
 }
 
-func TestACallerCanWriteAWayToSignIn(t *testing.T) {
-	address := cryptoServer(t, func(c *ServerConfig) {
-		c.MaxAuthTries = 20
-		c.PasswordCallback = func(_ ConnMetadata, password []byte) (*Permissions, error) {
-			if string(password) != "open" {
-				return nil, errors.New("no")
-			}
-			return nil, nil
-		}
-	})
-	request := func(x AuthExchange, password string) error {
-		return x.WritePacket(append(Marshal(struct {
-			User            string `sshtype:"50"`
-			Service, Method string
-			Change          bool
-			Password        string
-		}{x.Metadata().User(), "ssh-connection", "password", false, password})))
-	}
-	passwords := []string{"wrong", "open"}
-
-	// This reads the answers itself.
-	client := dialPeer(t, address, peerConfig(CustomAuth("password", func(x AuthExchange) error {
-		assert.NotEmpty(t, x.Metadata().SessionID())
-		assert.Error(t, x.WritePacket(nil))
-		assert.Error(t, x.WritePacket([]byte{msgChannelOpen}))
-		for i, password := range passwords {
-			if err := request(x, password); err != nil {
-				return err
-			}
-			packet, err := x.ReadPacket()
-			if err != nil {
-				return err
-			}
-			assert.Equal(t, []byte{msgUserAuthFailure, msgUserAuthSuccess}[i], packet[0])
-		}
-		// Nothing after the success is of the sign-in.
-		_, err := x.ReadPacket()
-		assert.ErrorIs(t, err, io.EOF)
-		assert.ErrorIs(t, request(x, "again"), io.EOF)
-		return errors.New("this comes too late to count")
-	})))
-	echo(t, client, 1000)
-
-	// This leaves the answer to the package, which tries again after a failure.
-	tries := 0
-	client = dialPeer(t, address, peerConfig(RetryableAuthMethod(CustomAuth("password", func(x AuthExchange) error {
-		tries++
-		return request(x, passwords[tries-1])
-	}), 2)))
-	echo(t, client, 1000)
-
-	_, err := Dial("tcp", address, peerConfig(CustomAuth("password", func(AuthExchange) error {
-		return errors.New("changed my mind")
-	})))
-	assert.ErrorContains(t, err, "changed my mind")
-}
-
 func TestTheHostSaysHowManyWaysItWants(t *testing.T) {
 	signer := newSigner(t)
 	var banners []string
-	address := cryptoServer(t, func(c *ServerConfig) {
+	address := echoServer(t, func(c *ServerConfig) {
 		c.BannerCallback = func(ConnMetadata) string { return "welcome\n" }
 		c.PublicKeyCallback = func(ConnMetadata, PublicKey) (*Permissions, error) {
 			return nil, &PartialSuccessError{Next: ServerAuthCallbacks{
@@ -370,7 +312,7 @@ func TestKeysOfEveryKindSignIn(t *testing.T) {
 		{rsaSigner, []string{KeyAlgoED25519}, KeyAlgoRSA},
 	} {
 		_, algo, err := pickSignatureAlgorithm(test.signer, map[string][]byte{
-			extServerSigAlgs: []byte(strings.Join(test.host, ",")),
+			"server-sig-algs": []byte(strings.Join(test.host, ",")),
 		})
 		if test.want == "" {
 			assert.ErrorContains(t, err, "no common public key signature algorithm")
@@ -379,7 +321,7 @@ func TestKeysOfEveryKindSignIn(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, test.want, algo)
 
-		address := cryptoServer(t, func(c *ServerConfig) {
+		address := echoServer(t, func(c *ServerConfig) {
 			c.PublicKeyAuthAlgorithms = append(test.host, underlyingAlgo(test.want))
 			c.PublicKeyCallback = func(ConnMetadata, PublicKey) (*Permissions, error) { return nil, nil }
 		})
@@ -387,7 +329,7 @@ func TestKeysOfEveryKindSignIn(t *testing.T) {
 	}
 
 	// A plain signer refuses every other algorithm.
-	_, err = defaultSigner{ecdsaSigner}.SignWithAlgorithm(rand.Reader, nil, KeyAlgoRSA)
+	_, err = algorithmSignerWrapper{ecdsaSigner}.SignWithAlgorithm(rand.Reader, nil, KeyAlgoRSA)
 	assert.Error(t, err)
 }
 

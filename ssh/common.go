@@ -635,7 +635,7 @@ type Config struct {
 	// The allowed compression algorithms. If unspecified then none is used. Unsupported values are silently ignored.
 	Compressions []string
 
-	// OpenSSHCompat makes the connection behave as that of OpenSSH where this package is stricter, or differs.
+	// OpenSSHCompat bears with what OpenSSH bears with: old servers, long lines before a version, unknown messages.
 	OpenSSHCompat bool
 }
 
