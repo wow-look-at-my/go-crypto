@@ -211,10 +211,12 @@ func (test *serverTest) run(t *testing.T, write bool) {
 	}
 }
 
-func removeMLDSA(algos []string) []string {
+// removeUnrecorded drops the algorithms that the recorded servers did not announce.
+func removeUnrecorded(algos []string) []string {
 	return slices.DeleteFunc(algos, func(algo string) bool {
 		switch algo {
-		case ssh.KeyAlgoMLDSA44, ssh.KeyAlgoMLDSA65, ssh.KeyAlgoMLDSA87, ssh.KeyAlgoMLDSA44Ed25519:
+		case ssh.KeyAlgoMLDSA44, ssh.KeyAlgoMLDSA65, ssh.KeyAlgoMLDSA87, ssh.KeyAlgoMLDSA44Ed25519,
+			ssh.KeyAlgoMLDSA87P384, ssh.KeyAlgoSKECDSA384, ssh.KeyAlgoWebAuthnSKECDSA256, ssh.KeyAlgoWebAuthnSKECDSA384:
 			return true
 		}
 		return false
@@ -232,7 +234,7 @@ func recordingsServerConfig() *ssh.ServerConfig {
 	config.SetDefaults()
 	// Don't advertise the ML-DSA algorithms in the ext-info message, which is
 	// part of the recorded flows.
-	config.PublicKeyAuthAlgorithms = removeMLDSA(append(
+	config.PublicKeyAuthAlgorithms = removeUnrecorded(append(
 		ssh.SupportedAlgorithms().PublicKeyAuths,
 		ssh.InsecureAlgorithms().PublicKeyAuths...))
 	config.AddHostKey(testSigners["rsa"])

@@ -301,6 +301,12 @@ type Algorithms struct {
 // withMLDSAHostKeyAlgos returns algos with the ML-DSA certificate algorithms
 // after the other certificate algorithms, and the ML-DSA key algorithms last.
 func withMLDSAHostKeyAlgos(algos []string) []string {
+	return withHostKeyAlgos(algos, mldsaCertAlgos, mldsaKeyAlgos)
+}
+
+// withHostKeyAlgos returns algos with certAlgos after the other certificate
+// algorithms, and keyAlgos last.
+func withHostKeyAlgos(algos, certAlgos, keyAlgos []string) []string {
 	i := slices.IndexFunc(algos, func(algo string) bool {
 		_, isCert := certKeyAlgoNames[algo]
 		return !isCert
@@ -308,10 +314,15 @@ func withMLDSAHostKeyAlgos(algos []string) []string {
 	if i < 0 {
 		i = len(algos)
 	}
-	return slices.Concat(algos[:i], mldsaCertAlgos, algos[i:], mldsaKeyAlgos)
+	return slices.Concat(algos[:i], certAlgos, algos[i:], keyAlgos)
 }
 
 func init() {
+	// These are supported, but are not in the defaults.
+	supportedHostKeyAlgos = withHostKeyAlgos(supportedHostKeyAlgos, extraMLDSACertAlgos, extraMLDSAKeyAlgos)
+	supportedPubKeyAuthAlgos = slices.Concat(supportedPubKeyAuthAlgos, extraMLDSAKeyAlgos,
+		[]string{KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA256, KeyAlgoWebAuthnSKECDSA384})
+
 	supportedHostKeyAlgos = withMLDSAHostKeyAlgos(supportedHostKeyAlgos)
 	defaultHostKeyAlgos = withMLDSAHostKeyAlgos(defaultHostKeyAlgos)
 	supportedPubKeyAuthAlgos = slices.Concat(supportedPubKeyAuthAlgos, mldsaKeyAlgos)
@@ -331,16 +342,16 @@ func init() {
 
 func hashFunc(format string) (crypto.Hash, error) {
 	switch format {
-	case KeyAlgoRSASHA256, KeyAlgoECDSA256, KeyAlgoSKED25519, KeyAlgoSKECDSA256:
+	case KeyAlgoRSASHA256, KeyAlgoECDSA256, KeyAlgoSKED25519, KeyAlgoSKECDSA256, KeyAlgoWebAuthnSKECDSA256:
 		return crypto.SHA256, nil
-	case KeyAlgoECDSA384:
+	case KeyAlgoECDSA384, KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA384:
 		return crypto.SHA384, nil
 	case KeyAlgoRSASHA512, KeyAlgoECDSA521:
 		return crypto.SHA512, nil
 	case KeyAlgoED25519:
 		// KeyAlgoED25519 doesn't pre-hash.
 		return 0, nil
-	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519:
+	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		// These algorithms sign the message directly. This case is not build
 		// tagged, availability is decided by mldsaKeyAlgos.
 		return 0, nil
@@ -413,6 +424,14 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		return KeyAlgoRSA
 	case CertAlgoRSAv01, CertAlgoRSASHA256v01, CertAlgoRSASHA512v01:
 		return CertAlgoRSAv01
+	case KeyAlgoWebAuthnSKECDSA256:
+		return KeyAlgoSKECDSA256
+	case KeyAlgoWebAuthnSKECDSA384:
+		return KeyAlgoSKECDSA384
+	case CertAlgoWebAuthnSKECDSA256v01:
+		return CertAlgoSKECDSA256v01
+	case CertAlgoWebAuthnSKECDSA384v01:
+		return CertAlgoSKECDSA384v01
 	case KeyAlgoED25519,
 		KeyAlgoSKED25519,
 		KeyAlgoSKECDSA256,
@@ -424,7 +443,9 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		CertAlgoECDSA521v01,
 		CertAlgoSKECDSA256v01,
 		CertAlgoED25519v01,
-		CertAlgoSKED25519v01:
+		CertAlgoSKED25519v01,
+		KeyAlgoSKECDSA384,
+		CertAlgoSKECDSA384v01:
 		return sigAlgo
 	case KeyAlgoMLDSA44,
 		KeyAlgoMLDSA65,
@@ -433,8 +454,10 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		CertAlgoMLDSA65v01Go,
 		CertAlgoMLDSA87v01Go,
 		KeyAlgoMLDSA44Ed25519,
-		CertAlgoMLDSA44Ed25519:
-		if slices.Contains(mldsaKeyAlgos, sigAlgo) || slices.Contains(mldsaCertAlgos, sigAlgo) {
+		CertAlgoMLDSA44Ed25519,
+		KeyAlgoMLDSA87P384,
+		CertAlgoMLDSA87P384:
+		if slices.Contains(slices.Concat(mldsaKeyAlgos, mldsaCertAlgos, extraMLDSAKeyAlgos, extraMLDSACertAlgos), sigAlgo) {
 			return sigAlgo
 		}
 		return ""
@@ -456,6 +479,17 @@ func isRSACert(algo string) bool {
 		return false
 	}
 	return isRSA(algo)
+}
+
+// isSKECDSAFormat reports whether both names are of one kind of ECDSA security
+// key. WebAuthn is only another format of the signature, not another algorithm.
+func isSKECDSAFormat(algo, sigFormat string) bool {
+	switch format := keyFormatForAlgorithm(sigFormat); format {
+	case KeyAlgoSKECDSA256, KeyAlgoSKECDSA384:
+		return format == keyFormatForAlgorithm(algo)
+	default:
+		return false
+	}
 }
 
 // unexpectedMessageError results when the SSH message that we received didn't

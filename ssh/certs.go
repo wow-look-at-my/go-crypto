@@ -46,6 +46,15 @@ const (
 	// [KeyAlgoMLDSA44Ed25519] keys of [SSH-COMPOSITE-SIGS].
 	CertAlgoMLDSA44Ed25519 = "ssh-mldsa44-ed25519-cert"
 
+	// CertAlgoMLDSA87P384 is the certificate algorithm for [KeyAlgoMLDSA87P384] keys of [SSH-COMPOSITE-SIGS].
+	CertAlgoMLDSA87P384 = "ssh-mldsa87-p384-cert"
+
+	CertAlgoSKECDSA384v01 = "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com"
+
+	// CertAlgoWebAuthnSKECDSA256v01 and CertAlgoWebAuthnSKECDSA384v01 can't appear as a Certificate.Type.
+	CertAlgoWebAuthnSKECDSA256v01 = "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"
+	CertAlgoWebAuthnSKECDSA384v01 = "webauthn-sk-ecdsa-sha2-nistp384-cert-v01@openssh.com"
+
 	// CertAlgoRSASHA256v01 and CertAlgoRSASHA512v01 can't appear as a
 	// Certificate.Type (or PublicKey.Type), but only in
 	// ClientConfig.HostKeyAlgorithms.
@@ -540,6 +549,11 @@ var certKeyAlgoNames = map[string]string{
 	CertAlgoMLDSA65v01Go:   KeyAlgoMLDSA65,
 	CertAlgoMLDSA87v01Go:   KeyAlgoMLDSA87,
 	CertAlgoMLDSA44Ed25519: KeyAlgoMLDSA44Ed25519,
+
+	CertAlgoSKECDSA384v01:         KeyAlgoSKECDSA384,
+	CertAlgoWebAuthnSKECDSA256v01: KeyAlgoWebAuthnSKECDSA256,
+	CertAlgoWebAuthnSKECDSA384v01: KeyAlgoWebAuthnSKECDSA384,
+	CertAlgoMLDSA87P384:           KeyAlgoMLDSA87P384,
 }
 
 // underlyingAlgo returns the signature algorithm associated with algo (which is
@@ -634,7 +648,9 @@ func parseSignatureBody(in []byte) (out *Signature, rest []byte, ok bool) {
 	}
 
 	switch out.Format {
-	case KeyAlgoSKECDSA256, CertAlgoSKECDSA256v01, KeyAlgoSKED25519, CertAlgoSKED25519v01:
+	case KeyAlgoSKECDSA256, CertAlgoSKECDSA256v01, KeyAlgoSKED25519, CertAlgoSKED25519v01,
+		KeyAlgoSKECDSA384, CertAlgoSKECDSA384v01, KeyAlgoWebAuthnSKECDSA256, CertAlgoWebAuthnSKECDSA256v01,
+		KeyAlgoWebAuthnSKECDSA384, CertAlgoWebAuthnSKECDSA384v01:
 		out.Rest = in
 		return out, nil, ok
 	}

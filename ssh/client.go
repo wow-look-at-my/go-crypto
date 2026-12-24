@@ -185,7 +185,7 @@ func verifyHostKeySignature(hostKey PublicKey, algo string, result *kexResult) e
 		return errors.New("ssh: signature parse error")
 	}
 
-	if a := underlyingAlgo(algo); sig.Format != a {
+	if a := underlyingAlgo(algo); sig.Format != a && !isSKECDSAFormat(a, sig.Format) {
 		return fmt.Errorf("ssh: invalid signature algorithm %q, expected %q", sig.Format, a)
 	}
 
