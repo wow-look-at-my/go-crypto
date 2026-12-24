@@ -41,9 +41,12 @@ func makeKey(t *testing.T, path, keyType string) ssh.Signer {
 	return signer
 }
 
+// draftKey is the name that ssh-mldsa44-ed25519 has in OpenSSH 10.4 and 10.5. No other release knows it.
+const draftKey = "ssh-mldsa44-ed25519@openssh.com"
+
 func TestEveryKeyOfTheInstalledSSHWorks(t *testing.T) {
 	for _, name := range installed(t, "key-plain") {
-		if name == ssh.InsecureKeyAlgoDSA || strings.HasPrefix(name, "sk-") {
+		if name == ssh.InsecureKeyAlgoDSA || name == draftKey || strings.HasPrefix(name, "sk-") {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
