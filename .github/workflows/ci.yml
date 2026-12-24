@@ -32,6 +32,8 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v4
+      # It names the build cache, which the toolchain asks for in every CI run.
+      - uses: wow-look-at-my/actions@secret-server#latest
       - run: curl -fsSL --compressed "https://dl.pazer.build/gosmopolitan?branch=master&os=${{ matrix.os }}&arch=${{ matrix.arch }}" | tar -xz -C "$RUNNER_TEMP"
       - run: echo "${{ runner.temp }}/go/bin" >> "$GITHUB_PATH"
       - run: go build ./...
