@@ -7,7 +7,7 @@ package ssh
 
 import (
 	"crypto"
-	"crypto/ecdh"
+	stdecdh "crypto/ecdh"
 	"crypto/fips140"
 	"crypto/mlkem"
 	_ "embed"
@@ -71,12 +71,12 @@ var sntrup = kem{
 // secrets is the shared secret.
 type hybridKex struct {
 	kem   kem
-	curve ecdh.Curve
+	curve stdecdh.Curve
 	hash  crypto.Hash
 }
 
 // secret is the shared secret, as the exchange hash takes it.
-func (k *hybridKex) secret(quantum []byte, mine *ecdh.PrivateKey, theirs []byte) ([]byte, error) {
+func (k *hybridKex) secret(quantum []byte, mine *stdecdh.PrivateKey, theirs []byte) ([]byte, error) {
 	point, err := k.curve.NewPublicKey(theirs)
 	if err != nil {
 		return nil, fmt.Errorf("ssh: peer's %v public value is not valid: %w", k.curve, err)
@@ -188,11 +188,11 @@ func (k *hybridKex) Server(c packetConn, rand io.Reader, magics *handshakeMagics
 var oakleyGroup18 string
 
 func init() {
-	kexAlgoMap[KeyExchangeMLKEM768P256] = &hybridKex{mlkem768, ecdh.P256(), crypto.SHA256}
+	kexAlgoMap[KeyExchangeMLKEM768P256] = &hybridKex{mlkem768, stdecdh.P256(), crypto.SHA256}
 	if fips140.Enabled() {
 		return
 	}
-	kexAlgoMap[KeyExchangeSNTRUP761X25519] = &hybridKex{sntrup, ecdh.X25519(), crypto.SHA512}
+	kexAlgoMap[KeyExchangeSNTRUP761X25519] = &hybridKex{sntrup, stdecdh.X25519(), crypto.SHA512}
 	kexAlgoMap[KeyExchangeSNTRUP761X25519OpenSSH] = kexAlgoMap[KeyExchangeSNTRUP761X25519]
 	p, ok := new(big.Int).SetString(strings.Join(strings.Fields(oakleyGroup18), ""), 16)
 	if !ok {
