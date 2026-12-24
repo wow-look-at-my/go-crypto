@@ -37,6 +37,8 @@ const (
 	CipherAES192CTR            = "aes192-ctr"
 	CipherAES256CTR            = "aes256-ctr"
 	InsecureCipherAES128CBC    = "aes128-cbc"
+	InsecureCipherAES192CBC    = "aes192-cbc"
+	InsecureCipherAES256CBC    = "aes256-cbc"
 	InsecureCipherTripleDESCBC = "3des-cbc"
 	InsecureCipherRC4          = "arcfour"
 	InsecureCipherRC4128       = "arcfour128"
@@ -52,6 +54,7 @@ const (
 	InsecureKeyExchangeDH14SHA1  = "diffie-hellman-group14-sha1"
 	KeyExchangeDH14SHA256        = "diffie-hellman-group14-sha256"
 	KeyExchangeDH16SHA512        = "diffie-hellman-group16-sha512"
+	KeyExchangeDH18SHA512        = "diffie-hellman-group18-sha512"
 	KeyExchangeECDHP256          = "ecdh-sha2-nistp256"
 	KeyExchangeECDHP384          = "ecdh-sha2-nistp384"
 	KeyExchangeECDHP521          = "ecdh-sha2-nistp521"
@@ -60,6 +63,12 @@ const (
 	KeyExchangeDHGEXSHA256       = "diffie-hellman-group-exchange-sha256"
 	// KeyExchangeMLKEM768X25519 is supported from Go 1.24.
 	KeyExchangeMLKEM768X25519 = "mlkem768x25519-sha256"
+	// KeyExchangeMLKEM768P256 is ML-KEM with NIST P-256.
+	KeyExchangeMLKEM768P256 = "mlkem768nistp256-sha256"
+	// KeyExchangeSNTRUP761X25519 is Streamlined NTRU Prime with curve25519.
+	KeyExchangeSNTRUP761X25519 = "sntrup761x25519-sha512"
+	// KeyExchangeSNTRUP761X25519OpenSSH is the name older versions of OpenSSH have for it.
+	KeyExchangeSNTRUP761X25519OpenSSH = "sntrup761x25519-sha512@openssh.com"
 
 	// An alias for KeyExchangeCurve25519SHA256. This kex ID will be added if
 	// KeyExchangeCurve25519SHA256 is requested for backward compatibility with
@@ -72,12 +81,22 @@ const (
 // [Algorithms.MACs] returned by [SupportedAlgorithms] or
 // [InsecureAlgorithms].
 const (
-	HMACSHA256ETM      = "hmac-sha2-256-etm@openssh.com"
-	HMACSHA512ETM      = "hmac-sha2-512-etm@openssh.com"
-	HMACSHA256         = "hmac-sha2-256"
-	HMACSHA512         = "hmac-sha2-512"
-	HMACSHA1           = "hmac-sha1"
-	InsecureHMACSHA196 = "hmac-sha1-96"
+	HMACSHA256ETM         = "hmac-sha2-256-etm@openssh.com"
+	HMACSHA512ETM         = "hmac-sha2-512-etm@openssh.com"
+	HMACSHA256            = "hmac-sha2-256"
+	HMACSHA512            = "hmac-sha2-512"
+	HMACSHA1              = "hmac-sha1"
+	HMACSHA1ETM           = "hmac-sha1-etm@openssh.com"
+	UMAC64ETM             = "umac-64-etm@openssh.com"
+	UMAC128ETM            = "umac-128-etm@openssh.com"
+	UMAC64                = "umac-64@openssh.com"
+	UMAC128               = "umac-128@openssh.com"
+	InsecureHMACSHA196    = "hmac-sha1-96"
+	InsecureHMACSHA196ETM = "hmac-sha1-96-etm@openssh.com"
+	InsecureHMACMD5       = "hmac-md5"
+	InsecureHMACMD5ETM    = "hmac-md5-etm@openssh.com"
+	InsecureHMACMD596     = "hmac-md5-96"
+	InsecureHMACMD596ETM  = "hmac-md5-96-etm@openssh.com"
 )
 
 var (
@@ -85,12 +104,16 @@ var (
 	// package in preference order, excluding those with security issues.
 	supportedKexAlgos = []string{
 		KeyExchangeMLKEM768X25519,
+		KeyExchangeMLKEM768P256,
+		KeyExchangeSNTRUP761X25519,
+		KeyExchangeSNTRUP761X25519OpenSSH,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
-		KeyExchangeDH16SHA512,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
+		KeyExchangeDH16SHA512,
+		KeyExchangeDH18SHA512,
 		KeyExchangeDHGEXSHA256,
 	}
 	// defaultKexAlgos specifies the default preference for key-exchange
@@ -99,7 +122,6 @@ var (
 		KeyExchangeMLKEM768X25519,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
-		KeyExchangeDH16SHA512,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
@@ -129,6 +151,8 @@ var (
 	// package and which have security issues.
 	insecureCiphers = []string{
 		InsecureCipherAES128CBC,
+		InsecureCipherAES192CBC,
+		InsecureCipherAES256CBC,
 		InsecureCipherTripleDESCBC,
 		InsecureCipherRC4256,
 		InsecureCipherRC4128,
@@ -142,6 +166,11 @@ var (
 		HMACSHA256,
 		HMACSHA512,
 		HMACSHA1,
+		HMACSHA1ETM,
+		UMAC64ETM,
+		UMAC128ETM,
+		UMAC64,
+		UMAC128,
 	}
 	// defaultMACs specifies the default preference for MAC algorithms in
 	// preference order.
@@ -157,6 +186,11 @@ var (
 	// package and which have security issues.
 	insecureMACs = []string{
 		InsecureHMACSHA196,
+		InsecureHMACSHA196ETM,
+		InsecureHMACMD5,
+		InsecureHMACMD5ETM,
+		InsecureHMACMD596,
+		InsecureHMACMD596ETM,
 	}
 	// supportedHostKeyAlgos specifies the supported host-key algorithms (i.e.
 	// methods of authenticating servers) implemented by this package in
