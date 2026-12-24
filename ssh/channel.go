@@ -79,6 +79,15 @@ type Channel interface {
 	Stderr() io.ReadWriter
 }
 
+// ChannelCloseMetadata is implemented by the channels of a [Client] and of a
+// [ServerConn].
+type ChannelCloseMetadata interface {
+	// ClosedByPeer reports whether the peer closed the channel.
+	// The answer is final once the Go channel of the requests is closed. False
+	// then means that the connection was lost.
+	ClosedByPeer() bool
+}
+
 // Request is a request sent outside of the normal stream of
 // data. Requests can either be specific to an SSH channel, or they
 // can be global.
@@ -226,6 +235,9 @@ type channel struct {
 	// closeOnce guards close so it is idempotent: closing the internal Go
 	// channels (msg, incomingRequests) more than once would panic.
 	closeOnce sync.Once
+
+	// closedByPeer is set once the peer closed the channel.
+	closedByPeer atomic.Bool
 }
 
 // writePacket sends a packet. If the packet is a channel close, it updates
@@ -436,6 +448,9 @@ func (c *channel) close() {
 	})
 }
 
+// ClosedByPeer implements [ChannelCloseMetadata].
+func (c *channel) ClosedByPeer() bool { return c.closedByPeer.Load() }
+
 // responseMessageReceived is called when a success or failure message is
 // received on a channel to check that such a message is reasonable for the
 // given channel.
@@ -467,6 +482,7 @@ func (ch *channel) handlePacket(packet []byte) error {
 	case msgChannelClose:
 		ch.sendMessage(channelCloseMsg{PeersID: ch.remoteId})
 		ch.mux.chanList.remove(ch.localId)
+		ch.closedByPeer.Store(true)
 		ch.close()
 		return nil
 	case msgChannelEOF:

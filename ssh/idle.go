@@ -16,8 +16,8 @@ type ChannelTimeouts func(kind string) time.Duration
 
 // channelKinds are the names of ssh_config for the channel types of the protocol.
 var channelKinds = map[string]string{
-	"auth-agent@openssh.com": "agent-connection", "x11": "x11-connection", "tun@openssh.com": "tun-connection",
-	"forwarded-streamlocal@openssh.com": "forwarded-streamlocal",
+	"auth-agent@openssh.com": "agent-connection", "agent-connect": "agent-connection", "x11": "x11-connection",
+	"tun@openssh.com": "tun-connection", "forwarded-streamlocal@openssh.com": "forwarded-streamlocal",
 }
 
 // SetChannelTimeouts bounds the channels that open after it. It comes before any other use of the client.
@@ -126,6 +126,12 @@ func (t *timedChannel) Stderr() io.ReadWriter { return timedErrors{t} }
 func (t *timedChannel) Close() error {
 	t.end()
 	return t.Channel.Close()
+}
+
+// ClosedByPeer implements [ChannelCloseMetadata].
+func (t *timedChannel) ClosedByPeer() bool {
+	with, ok := t.Channel.(ChannelCloseMetadata)
+	return ok && with.ClosedByPeer()
 }
 
 func (t *timedChannel) end() {
