@@ -109,6 +109,9 @@ type mux struct {
 	conn     packetConn
 	chanList chanList
 
+	// transport is conn when that does key exchanges, and nil otherwise.
+	transport *handshakeTransport
+
 	incomingChannels chan NewChannel
 
 	globalSentMu      sync.Mutex
@@ -142,6 +145,7 @@ func newMux(p packetConn) *mux {
 		incomingRequests: make(chan *Request, chanSize),
 		errCond:          newCond(),
 	}
+	m.transport, _ = p.(*handshakeTransport)
 	if debugMux {
 		m.chanList.offset = atomic.AddUint32(&globalOff, 1)
 	}
@@ -155,7 +159,28 @@ func (m *mux) sendMessage(msg interface{}) error {
 	if debugMux {
 		log.Printf("send global(%d): %#v", m.chanList.offset, msg)
 	}
+	return m.writePacket(p)
+}
+
+// writePacket sends a packet and does not wait for the end of a key exchange.
+func (m *mux) writePacket(p []byte) error {
+	if m.transport != nil {
+		return m.transport.sendPacket(p, false)
+	}
 	return m.conn.writePacket(p)
+}
+
+// waitForRoom holds up a writer of channel data while a key exchange has its
+// fill of queued packets.
+func (m *mux) waitForRoom() {
+	if m.transport != nil {
+		m.transport.waitForRoom()
+	}
+}
+
+// openSSHCompat reports whether Config.OpenSSHCompat is set.
+func (m *mux) openSSHCompat() bool {
+	return m.transport != nil && m.transport.config.OpenSSHCompat
 }
 
 func (m *mux) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
@@ -279,6 +304,8 @@ func (m *mux) onePacket() error {
 			return fmt.Errorf("failed to unmarshal ping@openssh.com message: %w", err)
 		}
 		return m.sendMessage(pongMsg(msg))
+	case msgPong, msgUnimplemented:
+		return nil
 	}
 
 	// assume a channel packet.
@@ -406,6 +433,9 @@ func (m *mux) handleUnknownChannelPacket(id uint32, packet []byte) error {
 				PeersID: msg.PeersID,
 			})
 		}
+		return nil
+	case *windowAdjustMsg:
+		// The peer can send this before it hears that the channel is closed.
 		return nil
 	default:
 		return fmt.Errorf("ssh: invalid channel %d", id)

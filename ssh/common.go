@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	_ "crypto/sha1"
 	_ "crypto/sha256"
@@ -99,6 +100,15 @@ const (
 	InsecureHMACMD596ETM  = "hmac-md5-96-etm@openssh.com"
 )
 
+// The compressions implemented by this library, to use in [Config.Compressions].
+const (
+	CompressionNone = compressionNone
+	// CompressionZlibOpenSSH starts once the user is authenticated.
+	CompressionZlibOpenSSH = "zlib@openssh.com"
+	// InsecureCompressionZlib starts before the user is authenticated.
+	InsecureCompressionZlib = "zlib"
+)
+
 var (
 	// supportedKexAlgos specifies key-exchange algorithms implemented by this
 	// package in preference order, excluding those with security issues.
@@ -109,10 +119,10 @@ var (
 		KeyExchangeSNTRUP761X25519OpenSSH,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
+		KeyExchangeDH16SHA512,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
-		KeyExchangeDH16SHA512,
 		KeyExchangeDH18SHA512,
 		KeyExchangeDHGEXSHA256,
 	}
@@ -122,6 +132,7 @@ var (
 		KeyExchangeMLKEM768X25519,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
+		KeyExchangeDH16SHA512,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
@@ -282,6 +293,7 @@ type Algorithms struct {
 	KeyExchanges   []string
 	Ciphers        []string
 	MACs           []string
+	Compressions   []string
 	HostKeys       []string
 	PublicKeyAuths []string
 }
@@ -349,6 +361,7 @@ func SupportedAlgorithms() Algorithms {
 	return Algorithms{
 		Ciphers:        slices.Clone(supportedCiphers),
 		MACs:           slices.Clone(supportedMACs),
+		Compressions:   slices.Clone(supportedCompressions),
 		KeyExchanges:   slices.Clone(supportedKexAlgos),
 		HostKeys:       slices.Clone(supportedHostKeyAlgos),
 		PublicKeyAuths: slices.Clone(supportedPubKeyAuthAlgos),
@@ -362,12 +375,20 @@ func InsecureAlgorithms() Algorithms {
 		KeyExchanges:   slices.Clone(insecureKexAlgos),
 		Ciphers:        slices.Clone(insecureCiphers),
 		MACs:           slices.Clone(insecureMACs),
+		Compressions:   slices.Clone(insecureCompressions),
 		HostKeys:       slices.Clone(insecureHostKeyAlgos),
 		PublicKeyAuths: slices.Clone(insecurePubKeyAuthAlgos),
 	}
 }
 
-var supportedCompressions = []string{compressionNone}
+var (
+	// supportedCompressions specifies the compression algorithms implemented by this package.
+	supportedCompressions = []string{CompressionNone, CompressionZlibOpenSSH}
+	// defaultCompressions specifies the default preference for compression algorithms.
+	defaultCompressions = []string{CompressionNone}
+	// insecureCompressions specifies the compression algorithms implemented by this package and which have security issues.
+	insecureCompressions = []string{InsecureCompressionZlib}
+)
 
 // algorithmsForKeyFormat returns the supported signature algorithms for a given
 // public key format (PublicKey.Type), in order of preference. See RFC 8332,
@@ -497,13 +518,19 @@ type DirectionAlgorithms struct {
 	compression string
 }
 
+// Compression returns the name of the negotiated compression.
+func (a DirectionAlgorithms) Compression() string {
+	return a.compression
+}
+
 // rekeyBytes returns a rekeying intervals in bytes.
 func (a *DirectionAlgorithms) rekeyBytes() int64 {
 	// According to RFC 4344 block ciphers should rekey after
 	// 2^(BLOCKSIZE/4) blocks. For all AES flavors BLOCKSIZE is
 	// 128.
 	switch a.Cipher {
-	case CipherAES128CTR, CipherAES192CTR, CipherAES256CTR, CipherAES128GCM, CipherAES256GCM, InsecureCipherAES128CBC:
+	case CipherAES128CTR, CipherAES192CTR, CipherAES256CTR, CipherAES128GCM, CipherAES256GCM, InsecureCipherAES128CBC,
+		InsecureCipherAES192CBC, InsecureCipherAES256CBC:
 		return 16 * (1 << 32)
 
 	}
@@ -590,6 +617,9 @@ type Config struct {
 	// unspecified, a size suitable for the chosen cipher is used.
 	RekeyThreshold uint64
 
+	// RekeyInterval is the time after which a new key is negotiated. Keys that carried no packet stay.
+	RekeyInterval time.Duration
+
 	// The allowed key exchanges algorithms. If unspecified then a default set
 	// of algorithms is used. Unsupported values are silently ignored.
 	KeyExchanges []string
@@ -601,6 +631,12 @@ type Config struct {
 	// The allowed MAC algorithms. If unspecified then a sensible default is
 	// used. Unsupported values are silently ignored.
 	MACs []string
+
+	// The allowed compression algorithms. If unspecified then none is used. Unsupported values are silently ignored.
+	Compressions []string
+
+	// OpenSSHCompat makes the connection behave as that of OpenSSH where this package is stricter, or differs.
+	OpenSSHCompat bool
 }
 
 // SetDefaults sets sensible values for unset fields in config. This is
@@ -648,6 +684,17 @@ func (c *Config) SetDefaults() {
 		}
 	}
 	c.MACs = macs
+
+	if len(c.Compressions) == 0 {
+		c.Compressions = defaultCompressions
+	}
+	var compressions []string
+	for _, name := range c.Compressions {
+		if slices.Contains(supportedCompressions, name) || slices.Contains(insecureCompressions, name) {
+			compressions = append(compressions, name)
+		}
+	}
+	c.Compressions = compressions
 
 	if c.RekeyThreshold == 0 {
 		// cipher specific default

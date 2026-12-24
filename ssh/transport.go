@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sync/atomic"
 )
 
 // debugTransport if set, will print packet types as they go over the
@@ -46,6 +47,9 @@ type transport struct {
 
 	strictMode     bool
 	initialKEXDone bool
+
+	// authenticated is set once the user is authenticated. A delayed compression starts with it.
+	authenticated atomic.Bool
 }
 
 // packetCipher represents a combination of SSH encryption/MAC
@@ -91,13 +95,13 @@ func (t *transport) prepareKeyChange(algs *NegotiatedAlgorithms, kexResult *kexR
 	if err != nil {
 		return err
 	}
-	t.reader.pendingKeyChange <- ciph
+	t.reader.pendingKeyChange <- newCompressedCipher(ciph, algs.Read.compression, &t.authenticated)
 
 	ciph, err = newPacketCipher(t.writer.dir, algs.Write, kexResult)
 	if err != nil {
 		return err
 	}
-	t.writer.pendingKeyChange <- ciph
+	t.writer.pendingKeyChange <- newCompressedCipher(ciph, algs.Write.compression, &t.authenticated)
 
 	return nil
 }
@@ -129,6 +133,9 @@ func (t *transport) readPacket() (p []byte, err error) {
 		if len(p) == 0 || (t.strictMode && !t.initialKEXDone) || (p[0] != msgIgnore && p[0] != msgDebug) {
 			break
 		}
+	}
+	if t.isClient && len(p) > 0 && p[0] == msgUserAuthSuccess {
+		t.authenticated.Store(true)
 	}
 	if debugTransport {
 		t.printPacket(p, false)
@@ -182,6 +189,10 @@ func (s *connectionState) readPacket(r *bufio.Reader, strictMode bool) ([]byte, 
 func (t *transport) writePacket(packet []byte) error {
 	if debugTransport {
 		t.printPacket(packet, true)
+	}
+	if !t.isClient && len(packet) > 0 && packet[0] == msgUserAuthSuccess {
+		// The client can answer before the write returns.
+		t.authenticated.Store(true)
 	}
 	return t.writer.writePacket(t.bufWriter, t.rand, packet, t.strictMode)
 }
@@ -308,6 +319,11 @@ const packageVersion = "SSH-2.0-Go"
 // be US ASCII, start with "SSH-2.0-", and should not include a
 // newline. exchangeVersions returns the other side's version line.
 func exchangeVersions(rw io.ReadWriter, versionLine []byte) (them []byte, err error) {
+	return exchangeVersionLines(rw, versionLine, maxVersionStringBytes)
+}
+
+// exchangeVersionLines is exchangeVersions with another limit for the lines of the peer.
+func exchangeVersionLines(rw io.ReadWriter, versionLine []byte, maxBytes int) (them []byte, err error) {
 	// Contrary to the RFC, we do not ignore lines that don't
 	// start with "SSH-2.0-" to make the library usable with
 	// nonconforming servers.
@@ -322,7 +338,7 @@ func exchangeVersions(rw io.ReadWriter, versionLine []byte) (them []byte, err er
 		return
 	}
 
-	them, err = readVersion(rw)
+	them, err = readVersionLine(rw, maxBytes)
 	return them, err
 }
 
@@ -339,11 +355,16 @@ const maxPreVersionLines = 1024
 
 // Read version string as specified by RFC 4253, section 4.2.
 func readVersion(r io.Reader) ([]byte, error) {
+	return readVersionLine(r, maxVersionStringBytes)
+}
+
+// readVersionLine is readVersion with another limit for each line.
+func readVersionLine(r io.Reader, maxBytes int) ([]byte, error) {
 	versionString := make([]byte, 0, 64)
 	var ok bool
 	var buf [1]byte
 
-	for lines := 0; len(versionString) < maxVersionStringBytes && lines < maxPreVersionLines; {
+	for lines := 0; len(versionString) < maxBytes && lines < maxPreVersionLines; {
 		_, err := io.ReadFull(r, buf[:])
 		if err != nil {
 			return nil, err

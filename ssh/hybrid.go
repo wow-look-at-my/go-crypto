@@ -1,7 +1,6 @@
-// Copyright The Go Authors. All rights reserved. Use of this source code is
-// governed by a BSD-style license that can be found in the LICENSE file.
-
-// hybrid.go holds kem.
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
 
 package ssh
 
@@ -73,15 +72,24 @@ type hybridKex struct {
 	hash  crypto.Hash
 }
 
+// curveSecret is the shared secret of our key and the public value of the peer.
+func curveSecret(mine *stdecdh.PrivateKey, theirs []byte) ([]byte, error) {
+	point, err := mine.Curve().NewPublicKey(theirs)
+	if err != nil {
+		return nil, fmt.Errorf("ssh: peer's %v public value is not valid: %w", mine.Curve(), err)
+	}
+	secret, err := mine.ECDH(point)
+	if err != nil {
+		return nil, fmt.Errorf("ssh: peer's %v public value is not valid: %w", mine.Curve(), err)
+	}
+	return secret, nil
+}
+
 // secret is the shared secret, as the exchange hash takes it.
 func (k *hybridKex) secret(quantum []byte, mine *stdecdh.PrivateKey, theirs []byte) ([]byte, error) {
-	point, err := k.curve.NewPublicKey(theirs)
+	classic, err := curveSecret(mine, theirs)
 	if err != nil {
-		return nil, fmt.Errorf("ssh: peer's %v public value is not valid: %w", k.curve, err)
-	}
-	classic, err := mine.ECDH(point)
-	if err != nil {
-		return nil, fmt.Errorf("ssh: peer's %v public value is not valid: %w", k.curve, err)
+		return nil, err
 	}
 	h := k.hash.New()
 	h.Write(quantum)

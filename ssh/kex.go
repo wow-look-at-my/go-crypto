@@ -5,6 +5,7 @@
 package ssh
 
 import (
+	"cmp"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -61,6 +62,9 @@ type kexResult struct {
 	// The session ID, which is the first H computed. This is used
 	// to derive key material inside the transport.
 	SessionID []byte
+
+	// proven says that the method itself proved the identity of the server, so there is no Signature.
+	proven bool
 }
 
 // handshakeMagics contains data that is always included in the
@@ -613,6 +617,9 @@ func (kex *curve25519sha256) Server(c packetConn, rand io.Reader, magics *handsh
 // as described in RFC 4419
 type dhGEXSHA struct {
 	hashFunc crypto.Hash
+
+	// preferredBits is the size of the group that a client asks for. Zero means dhGroupExchangePreferredBits.
+	preferredBits uint32
 }
 
 const (
@@ -621,38 +628,55 @@ const (
 	dhGroupExchangeMaximumBits   = 8192
 )
 
-func (gex *dhGEXSHA) Client(c packetConn, randSource io.Reader, magics *handshakeMagics) (*kexResult, error) {
+// requestGroup asks the server for a group and checks the answer. The GSSAPI
+// group exchange has other message types.
+func (gex *dhGEXSHA) requestGroup(c packetConn, requestType, groupType byte) (*kexDHGexRequestMsg, *kexDHGexGroupMsg, error) {
 	// Send GexRequest
 	kexDHGexRequest := kexDHGexRequestMsg{
 		MinBits:       dhGroupExchangeMinimumBits,
-		PreferredBits: dhGroupExchangePreferredBits,
+		PreferredBits: cmp.Or(gex.preferredBits, dhGroupExchangePreferredBits),
 		MaxBits:       dhGroupExchangeMaximumBits,
 	}
-	if err := c.writePacket(Marshal(&kexDHGexRequest)); err != nil {
-		return nil, err
+	request := Marshal(&kexDHGexRequest)
+	request[0] = requestType
+	if err := c.writePacket(request); err != nil {
+		return nil, nil, err
 	}
 
 	// Receive GexGroup
 	packet, err := c.readPacket()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	if packet[0] != groupType {
+		return nil, nil, unexpectedMessageError(groupType, packet[0])
+	}
+	packet[0] = msgKexDHGexGroup
 
 	var msg kexDHGexGroupMsg
 	if err = Unmarshal(packet, &msg); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// reject if p's bit length < dhGroupExchangeMinimumBits or > dhGroupExchangeMaximumBits
 	if msg.P.BitLen() < dhGroupExchangeMinimumBits || msg.P.BitLen() > dhGroupExchangeMaximumBits {
-		return nil, fmt.Errorf("ssh: server-generated gex p is out of range (%d bits)", msg.P.BitLen())
+		return nil, nil, fmt.Errorf("ssh: server-generated gex p is out of range (%d bits)", msg.P.BitLen())
 	}
 
 	// Check if g is safe by verifying that 1 < g < p-1
 	pMinusOne := new(big.Int).Sub(msg.P, bigOne)
 	if msg.G.Cmp(bigOne) <= 0 || msg.G.Cmp(pMinusOne) >= 0 {
-		return nil, fmt.Errorf("ssh: server provided gex g is not safe")
+		return nil, nil, fmt.Errorf("ssh: server provided gex g is not safe")
 	}
+	return &kexDHGexRequest, &msg, nil
+}
+
+func (gex *dhGEXSHA) Client(c packetConn, randSource io.Reader, magics *handshakeMagics) (*kexResult, error) {
+	kexDHGexRequest, msg, err := gex.requestGroup(c, msgKexDHGexRequest, msgKexDHGexGroup)
+	if err != nil {
+		return nil, err
+	}
+	pMinusOne := new(big.Int).Sub(msg.P, bigOne)
 
 	// Send GexInit
 	x, err := dhPrivateExponent(randSource, msg.P)
@@ -668,7 +692,7 @@ func (gex *dhGEXSHA) Client(c packetConn, randSource io.Reader, magics *handshak
 	}
 
 	// Receive GexReply
-	packet, err = c.readPacket()
+	packet, err := c.readPacket()
 	if err != nil {
 		return nil, err
 	}
@@ -691,9 +715,9 @@ func (gex *dhGEXSHA) Client(c packetConn, randSource io.Reader, magics *handshak
 	h := gex.hashFunc.New()
 	magics.write(h)
 	writeString(h, kexDHGexReply.HostKey)
-	binary.Write(h, binary.BigEndian, uint32(dhGroupExchangeMinimumBits))
-	binary.Write(h, binary.BigEndian, uint32(dhGroupExchangePreferredBits))
-	binary.Write(h, binary.BigEndian, uint32(dhGroupExchangeMaximumBits))
+	binary.Write(h, binary.BigEndian, kexDHGexRequest.MinBits)
+	binary.Write(h, binary.BigEndian, kexDHGexRequest.PreferredBits)
+	binary.Write(h, binary.BigEndian, kexDHGexRequest.MaxBits)
 	writeInt(h, msg.P)
 	writeInt(h, msg.G)
 	writeInt(h, X)
