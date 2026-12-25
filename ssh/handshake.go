@@ -433,8 +433,7 @@ write:
 			}
 		}
 		t.pendingPackets = t.pendingPackets[:0]
-		// They went out under the new keys. The write that comes next asks for
-		// an exchange when these reached the limit.
+		// They went out under the new keys. The write that comes next asks for an exchange when these reached the limit.
 		t.writeBytesLeft -= t.pendingBytes
 		t.pendingBytes = 0
 		// Unblock writePacket if waiting for KEX.
@@ -653,8 +652,8 @@ func (t *handshakeTransport) writePacket(p []byte) error {
 	return t.sendPacket(p, true)
 }
 
-// exchanging reports whether packets wait for new keys. It asks for the exchange
-// once the old ones carried all they may.
+// exchanging reports whether packets wait for new keys. It asks for the
+// exchange once the ones carried all they may.
 func (t *handshakeTransport) exchanging() bool {
 	if t.sentInitMsg != nil {
 		return true

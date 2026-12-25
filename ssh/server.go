@@ -131,8 +131,7 @@ func noTouchAllowed(pubKey PublicKey, perms *Permissions) bool {
 	return false
 }
 
-// WithoutUserPresence returns a key that takes a signature of a security key that nobody touched. The keys of hosts and
-// authorities have such signatures. A key of another kind comes back as it is.
+// WithoutUserPresence returns a key that takes a signature of a security key that nobody touched.
 func WithoutUserPresence(key PublicKey) PublicKey { return skKeyWithoutUP(key) }
 
 // skKeyWithoutUP returns a PublicKey equivalent to pubKey but whose
