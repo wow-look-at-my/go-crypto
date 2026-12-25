@@ -7,6 +7,7 @@ package ssh
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -190,6 +191,10 @@ func TestKeyFormatAlgorithms(t *testing.T) {
 		keyFormat := keyFormatForAlgorithm(algo)
 		if keyFormat == "" {
 			t.Errorf("got empty key format for algorithm %q", algo)
+		}
+		if strings.HasPrefix(algo, "webauthn-") {
+			// These name only a format of the signature.
+			continue
 		}
 		if !slices.Contains(algorithmsForKeyFormat(keyFormat), algo) {
 			t.Errorf("algorithms for key format %q, does not contain %q", keyFormat, algo)

@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+
+concurrency:
+  group: gha_${{ github.repository }}_${{ github.workflow }}_${{ github.ref != 'refs/heads/master' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, os: linux, arch: amd64 }
+          - { runner: macos-latest, os: darwin, arch: arm64 }
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The toolchain builds for all systems at once unless this names one.
+      GOOS: ${{ matrix.os }}
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      # It names the build cache, which the toolchain asks for in every CI run.
+      - uses: wow-look-at-my/actions@secret-server#latest
+      - run: curl -fsSL --compressed "https://dl.pazer.build/gosmopolitan?branch=master&os=${{ matrix.os }}&arch=${{ matrix.arch }}" | tar -xz -C "$RUNNER_TEMP"
+      - run: echo "${{ runner.temp }}/go/bin" >> "$GITHUB_PATH"
+      - run: go build ./...
+      # The vet checks of the standard go command. The toolchain adds one that refuses the tests of upstream, for the package variables they write.
+      - run: go test -vet=atomic,bools,buildtag,directive,errorsas,ifaceassert,nilfunc,printf,slog,stdversion,stringintconv,tests ./...

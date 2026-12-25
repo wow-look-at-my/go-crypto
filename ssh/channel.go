@@ -79,6 +79,15 @@ type Channel interface {
 	Stderr() io.ReadWriter
 }
 
+// ChannelCloseMetadata is implemented by the channels of a [Client] and of a
+// [ServerConn].
+type ChannelCloseMetadata interface {
+	// ClosedByPeer reports whether the peer closed the channel.
+	// The answer is final once the Go channel of the requests is closed. False
+	// then means that the connection was lost.
+	ClosedByPeer() bool
+}
+
 // Request is a request sent outside of the normal stream of
 // data. Requests can either be specific to an SSH channel, or they
 // can be global.
@@ -209,6 +218,8 @@ type channel struct {
 	windowMu   sync.Mutex
 	myWindow   uint32
 	myConsumed uint32
+	// exceeded is how far the peer went over the window, with Config.OpenSSHCompat. windowMu protects it too.
+	exceeded uint32
 
 	// writeMu serializes calls to mux.conn.writePacket() and
 	// protects sentClose and packetPool. This mutex must be
@@ -224,6 +235,9 @@ type channel struct {
 	// closeOnce guards close so it is idempotent: closing the internal Go
 	// channels (msg, incomingRequests) more than once would panic.
 	closeOnce sync.Once
+
+	// closedByPeer is set once the peer closed the channel.
+	closedByPeer atomic.Bool
 }
 
 // writePacket sends a packet. If the packet is a channel close, it updates
@@ -235,7 +249,7 @@ func (ch *channel) writePacket(packet []byte) error {
 		return io.EOF
 	}
 	ch.sentClose = (packet[0] == msgChannelClose)
-	err := ch.mux.conn.writePacket(packet)
+	err := ch.mux.writePacket(packet)
 	ch.writeMu.Unlock()
 	return err
 }
@@ -291,6 +305,8 @@ func (ch *channel) WriteExtended(data []byte, extendedCode uint32) (n int, err e
 		}
 		binary.BigEndian.PutUint32(packet[headerLength-4:], uint32(len(todo)))
 		copy(packet[headerLength:], todo)
+		// The loop of the mux can need writeMu, so this waits without it.
+		ch.mux.waitForRoom()
 		if err = ch.writePacket(packet); err != nil {
 			return n, err
 		}
@@ -326,7 +342,7 @@ func (ch *channel) handleData(packet []byte) error {
 	if length == 0 {
 		return nil
 	}
-	if length > channelMaxPacket {
+	if length > channelMaxPacket && !ch.mux.openSSHCompat() {
 		// TODO(hanwen): should send Disconnect?
 		return errors.New("ssh: incoming packet exceeds maximum payload size")
 	}
@@ -338,11 +354,17 @@ func (ch *channel) handleData(packet []byte) error {
 
 	ch.windowMu.Lock()
 	if ch.myWindow < length {
-		ch.windowMu.Unlock()
-		// TODO(hanwen): should send Disconnect with reason?
-		return errors.New("ssh: remote side wrote too much")
+		ch.exceeded += length - ch.myWindow
+		if !ch.mux.openSSHCompat() || ch.exceeded > channelWindowSize/10 {
+			ch.windowMu.Unlock()
+			// TODO(hanwen): should send Disconnect with reason?
+			return errors.New("ssh: remote side wrote too much")
+		}
+		ch.myWindow = 0
+	} else {
+		ch.myWindow -= length
+		ch.exceeded = 0
 	}
-	ch.myWindow -= length
 	ch.windowMu.Unlock()
 
 	if extended == 1 {
@@ -368,11 +390,10 @@ func (ch *channel) handleData(packet []byte) error {
 
 func (c *channel) adjustWindow(adj uint32) error {
 	c.windowMu.Lock()
-	// Since myConsumed and myWindow are managed on our side, and can never
-	// exceed the initial window setting, we don't worry about overflow.
+	// Since myConsumed and myWindow are managed on our side, and can never exceed the initial window setting by much.
 	c.myConsumed += adj
 	var sendAdj uint32
-	if (channelWindowSize-c.myWindow > 3*channelMaxPacket) ||
+	if (channelWindowSize-int64(c.myWindow) > 3*channelMaxPacket) ||
 		(c.myWindow < channelWindowSize/2) {
 		sendAdj = c.myConsumed
 		c.myConsumed = 0
@@ -427,6 +448,9 @@ func (c *channel) close() {
 	})
 }
 
+// ClosedByPeer implements [ChannelCloseMetadata].
+func (c *channel) ClosedByPeer() bool { return c.closedByPeer.Load() }
+
 // responseMessageReceived is called when a success or failure message is
 // received on a channel to check that such a message is reasonable for the
 // given channel.
@@ -458,6 +482,7 @@ func (ch *channel) handlePacket(packet []byte) error {
 	case msgChannelClose:
 		ch.sendMessage(channelCloseMsg{PeersID: ch.remoteId})
 		ch.mux.chanList.remove(ch.localId)
+		ch.closedByPeer.Store(true)
 		ch.close()
 		return nil
 	case msgChannelEOF:

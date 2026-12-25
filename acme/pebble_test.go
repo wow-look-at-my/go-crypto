@@ -813,9 +813,13 @@ func fetchModule(t *testing.T, module, version string) string {
 
 	t.Logf("fetching %s@%s\n", module, version)
 
-	output, err := exec.Command("go", "mod", "download", "-json", module+"@"+version).CombinedOutput()
+	// A go command can write notes to stderr, which are no JSON.
+	var notes bytes.Buffer
+	download := exec.Command("go", "mod", "download", "-json", module+"@"+version)
+	download.Stderr = &notes
+	output, err := download.Output()
 	if err != nil {
-		t.Fatalf("failed to download %s@%s: %s\n%s\n", module, version, err, output)
+		t.Fatalf("failed to download %s@%s: %s\n%s%s\n", module, version, err, output, &notes)
 	}
 	var j struct {
 		Dir string

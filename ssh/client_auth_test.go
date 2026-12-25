@@ -2077,7 +2077,7 @@ func (cb configurablePublicKeyCallback) method() string {
 func (cb configurablePublicKeyCallback) auth(session []byte, user string, c packetConn, rand io.Reader, extensions map[string][]byte) (authResult, []string, error) {
 	pub := cb.signer.PublicKey()
 
-	ok, err := validateKey(pub, cb.signatureAlgo, user, c)
+	ok, _, err := validateKey(pub, cb.signatureAlgo, user, c)
 	if err != nil {
 		return authFailure, nil, err
 	}

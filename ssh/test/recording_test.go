@@ -70,6 +70,7 @@ MaxAuthTries 1
 
 var configTmpl = map[string]*template.Template{
 	"default":      template.Must(template.New("").Parse(defaultSSHDConfig)),
+	"Extra":        template.Must(template.New("").Parse("{{.Extra}}\n" + defaultSSHDConfig)),
 	"MultiAuth":    template.Must(template.New("").Parse(defaultSSHDConfig + multiAuthSshdConfigTail)),
 	"MaxAuthTries": template.Must(template.New("").Parse(defaultSSHDConfig + maxAuthTriesSshdConfigTail))}
 
@@ -82,6 +83,25 @@ type server struct {
 	sshdTestPwSo string // dynamic library to inject a custom password into sshd
 
 	lastDialConn net.Conn
+	log          logBuffer
+}
+
+// logBuffer holds what sshd logs, for a reader that does not wait for its end.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logBuffer) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(b)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 type storedHostKey struct {

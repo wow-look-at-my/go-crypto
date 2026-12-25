@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,7 +130,7 @@ func TestSSHCLIKeyExchanges(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s failed to check if the KEX is supported, error: %v, command output %q", kex, err, string(out))
 			}
-			if !bytes.Contains(out, []byte(kex)) {
+			if !slices.Contains(strings.Fields(string(out)), kex) {
 				t.Skipf("KEX %q is not supported in the installed ssh CLI", kex)
 			}
 			config := &ssh.ServerConfig{
