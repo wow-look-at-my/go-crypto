@@ -135,7 +135,6 @@ func (t *transport) readPacket() (p []byte, err error) {
 		p, err = t.reader.readPacket(t.bufReader, t.strictMode)
 		if err != nil {
 			t.reader.release()
-		if err != nil {
 			break
 		}
 		// in strict mode we pass through DEBUG and IGNORE packets only during the initial KEX
