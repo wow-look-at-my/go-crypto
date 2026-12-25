@@ -182,7 +182,8 @@ func verifyHostKeySignature(hostKey PublicKey, algo string, result *kexResult) e
 		return fmt.Errorf("ssh: invalid signature algorithm %q, expected %q", sig.Format, a)
 	}
 
-	return hostKey.Verify(result.H, sig)
+	// OpenSSH asks for the touch of a user, and never for that of a host.
+	return skKeyWithoutUP(hostKey).Verify(result.H, sig)
 }
 
 // NewSession opens a new Session for this client. (A session is a remote

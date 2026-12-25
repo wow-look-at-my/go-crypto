@@ -1372,6 +1372,32 @@ func TestSKUserPresence(t *testing.T) {
 	}
 }
 
+// Nobody touches the security key of a host, so its signature has no user presence.
+func TestSKHostKeyNeedsNoUserPresence(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := skTestHarness{
+		format:      KeyAlgoSKED25519,
+		application: "ssh:",
+		data:        []byte("exchange hash"),
+		signBlob:    func(blob []byte) []byte { return ed25519.Sign(priv, blob) },
+	}
+	key := &skEd25519PublicKey{application: h.application, PublicKey: pub}
+	result := &kexResult{H: h.data, Signature: Marshal(h.sign(t, 0))}
+	if err := verifyHostKeySignature(key, KeyAlgoSKED25519, result); err != nil {
+		t.Errorf("host key signature with UP=0: %v", err)
+	}
+	if err := WithoutUserPresence(key).Verify(h.data, h.sign(t, 0)); err != nil {
+		t.Errorf("WithoutUserPresence with UP=0: %v", err)
+	}
+	result.H = []byte("another hash")
+	if err := verifyHostKeySignature(key, KeyAlgoSKED25519, result); err == nil {
+		t.Error("a signature of other data passed")
+	}
+}
+
 func TestSKKeyWithoutUP(t *testing.T) {
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
