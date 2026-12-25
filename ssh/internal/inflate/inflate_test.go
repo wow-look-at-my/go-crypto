@@ -7,7 +7,10 @@ package inflate
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
+	"encoding/binary"
 	"math/rand"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -139,4 +142,26 @@ func TestNoiseNeverBreaksTheInflater(t *testing.T) {
 			bad = bad[n:]
 		}
 	}
+}
+
+// testdata/make.mjs wrote the packets with the partial flush of OpenSSH. It holds back the last bits of each packet
+// until the next one, and compress/zlib of Go cannot write that.
+func TestAPacketIsWholeAfterAPartialFlush(t *testing.T) {
+	data, err := os.ReadFile("testdata/packets")
+	require.NoError(t, err)
+	next := func() []byte {
+		size := binary.BigEndian.Uint32(data)
+		part := data[4 : 4+size]
+		data = data[4+size:]
+		return part
+	}
+	in, count := new(Stream), 0
+	for ; len(data) > 0; count++ {
+		packed, sum := next(), next()
+		got, err := in.Expand(packed, limit)
+		require.NoError(t, err)
+		hash := sha256.Sum256(got)
+		require.Equal(t, sum, hash[:], "packet %d", count)
+	}
+	require.NotZero(t, count)
 }
