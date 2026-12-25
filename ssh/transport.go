@@ -75,6 +75,13 @@ type connectionState struct {
 	pendingKeyChange chan packetCipher
 }
 
+// release ends the decompression of the cipher that is over.
+func (s *connectionState) release() {
+	if c, ok := s.packetCipher.(*compressedCipher); ok {
+		c.inflate.Close()
+	}
+}
+
 func (t *transport) setStrictMode() error {
 	if t.reader.seqNum != 1 {
 		return errors.New("ssh: sequence number != 1 when strict KEX mode requested")
@@ -127,6 +134,8 @@ func (t *transport) readPacket() (p []byte, err error) {
 	for {
 		p, err = t.reader.readPacket(t.bufReader, t.strictMode)
 		if err != nil {
+			t.reader.release()
+		if err != nil {
 			break
 		}
 		// in strict mode we pass through DEBUG and IGNORE packets only during the initial KEX
@@ -156,6 +165,7 @@ func (s *connectionState) readPacket(r *bufio.Reader, strictMode bool) ([]byte, 
 		case msgNewKeys:
 			select {
 			case cipher := <-s.pendingKeyChange:
+				s.release()
 				s.packetCipher = cipher
 				if strictMode {
 					s.seqNum = 0
@@ -211,6 +221,7 @@ func (s *connectionState) writePacket(w *bufio.Writer, rand io.Reader, packet []
 	if changeKeys {
 		select {
 		case cipher := <-s.pendingKeyChange:
+			s.release()
 			s.packetCipher = cipher
 			if strictMode {
 				s.seqNum = 0
