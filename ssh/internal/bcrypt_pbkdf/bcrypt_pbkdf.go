@@ -9,6 +9,7 @@
 package bcrypt_pbkdf
 
 import (
+	"context"
 	"crypto/sha512"
 	"errors"
 	"golang.org/x/crypto/blowfish"
@@ -19,6 +20,11 @@ const blockSize = 32
 // Key derives a key from the password, salt and rounds count, returning a
 // []byte of length keyLen that can be used as cryptographic key.
 func Key(password, salt []byte, rounds, keyLen int) ([]byte, error) {
+	return KeyContext(context.Background(), password, salt, rounds, keyLen)
+}
+
+// KeyContext is Key that stops when ctx is done.
+func KeyContext(ctx context.Context, password, salt []byte, rounds, keyLen int) ([]byte, error) {
 	if rounds < 1 {
 		return nil, errors.New("bcrypt_pbkdf: number of rounds is too small")
 	}
@@ -54,6 +60,9 @@ func Key(password, salt []byte, rounds, keyLen int) ([]byte, error) {
 		out := make([]byte, blockSize)
 		copy(out, tmp)
 		for i := 2; i <= rounds; i++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			h.Reset()
 			h.Write(tmp)
 			bcryptHash(tmp, shapass, h.Sum(shasalt))

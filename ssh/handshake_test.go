@@ -705,6 +705,49 @@ func (n *mockKeyingTransport) setStrictMode() error { return nil }
 
 func (n *mockKeyingTransport) setInitialKEXDone() {}
 
+func TestHandshakeRekeyCountsQueuedData(t *testing.T) {
+	const limit, size, total = 1 << 15, 1 << 13, 1 << 22
+	// The host signs one time in each exchange.
+	signer := newSyncSigner(testSigners["ecdsa"])
+	signer.called = make(chan int, total)
+	clientConf := &ClientConfig{HostKeyCallback: InsecureIgnoreHostKey()}
+	clientConf.RekeyThreshold = limit
+	trC, trS, err := handshakePairWithHostKeys(clientConf, "addr", false, signer)
+	if err != nil {
+		t.Fatalf("handshakePair: %v", err)
+	}
+	defer trC.Close()
+	defer trS.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		for got := 0; got < total; {
+			p, err := trS.readPacket()
+			if err != nil {
+				done <- err
+				return
+			}
+			if p[0] == msgChannelData {
+				got += len(p)
+			}
+		}
+		done <- nil
+	}()
+	p := make([]byte, size)
+	p[0] = msgChannelData
+	for sent := 0; sent < total; sent += size {
+		if err := trC.writePacket(p); err != nil {
+			t.Fatalf("writePacket: %v", err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("readPacket: %v", err)
+	}
+	if got, want := len(signer.called), total/limit/4; got < want {
+		t.Errorf("%d key exchanges for %d bytes, want %d or more", got, total, want)
+	}
+}
+
 func TestHandshakePendingPacketsWait(t *testing.T) {
 	a, b := memPipe()
 

@@ -166,41 +166,6 @@ func TestAWayThatTheHostTakesBackIsNotTriedAgain(t *testing.T) {
 	assert.Equal(t, 1, asked)
 }
 
-func TestARefusedTicketLeavesTheOtherWaysTheirAnswers(t *testing.T) {
-	oid := &struct {
-		OID []byte `sshtype:"60"`
-	}{krb5OID}
-	for _, refusals := range [][]any{
-		{&userAuthGSSAPIError{MajorStatus: 1, MinorStatus: 2, Message: "no ticket"}}, {&userAuthGSSAPIErrTok{[]byte("token")}},
-		{&userAuthGSSAPIError{Message: "no ticket"}, &userAuthGSSAPIErrTok{[]byte("token")}},
-	} {
-		address := newPeer(t, nil, func(p *peer) error {
-			if err := p.welcome("gssapi-with-mic", "password"); err != nil {
-				return err
-			}
-			if _, err := p.request("gssapi-with-mic", nil); err != nil {
-				return err
-			}
-			if err := p.send(oid); err != nil {
-				return err
-			}
-			if _, err := p.readPacket(); err != nil {
-				return err
-			}
-			for _, msg := range append(refusals, &userAuthFailureMsg{Methods: []string{"password"}}) {
-				if err := p.send(msg); err != nil {
-					return err
-				}
-			}
-			if _, err := p.request("password", nil); err != nil {
-				return err
-			}
-			return errors.Join(p.success(), p.serve())
-		})
-		askPeer(t, dialPeer(t, address, peerConfig(GSSAPIWithMICAuthMethod(&fakeGSS{}, "here"), Password("right"))), 1000)
-	}
-}
-
 // A close of the host, and a write of the client, both come while the client waits for new keys. The read loop answers
 // the close, and the new keys come only when it reads on.
 func TestABusyConnectionGetsItsNewKeys(t *testing.T) {

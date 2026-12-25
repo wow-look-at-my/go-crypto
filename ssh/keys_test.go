@@ -534,21 +534,6 @@ func TestParseEncryptedPrivateKeysWithPassphrase(t *testing.T) {
 	}
 }
 
-func TestParseEncryptedPrivateKeysWithUnsupportedCiphers(t *testing.T) {
-	for _, tt := range testdata.UnsupportedCipherData {
-		t.Run(tt.Name, func(t *testing.T) {
-			_, err := ParsePrivateKeyWithPassphrase(tt.PEMBytes, []byte(tt.EncryptionKey))
-			if err == nil {
-				t.Fatalf("expected 'unknown cipher' error for %q, got nil", tt.Name)
-				// If this cipher is now supported, remove it from testdata.UnsupportedCipherData
-			}
-			if !strings.Contains(err.Error(), "unknown cipher") {
-				t.Errorf("wanted 'unknown cipher' error, got %v", err.Error())
-			}
-		})
-	}
-}
-
 func TestParseEncryptedPrivateKeysWithIncorrectPassphrase(t *testing.T) {
 	pem := testdata.PEMEncryptedKeys[0].PEMBytes
 	for i := 0; i < 4096; i++ {
@@ -1384,6 +1369,32 @@ func TestSKUserPresence(t *testing.T) {
 	}
 	if err := pk.Verify(h.data, h.sign(t, flagUserPresence|0x04)); err != nil {
 		t.Errorf("Verify UP|UV with noTouchRequired failed: %v", err)
+	}
+}
+
+// Nobody touches the security key of a host, so its signature has no user presence.
+func TestSKHostKeyNeedsNoUserPresence(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := skTestHarness{
+		format:      KeyAlgoSKED25519,
+		application: "ssh:",
+		data:        []byte("exchange hash"),
+		signBlob:    func(blob []byte) []byte { return ed25519.Sign(priv, blob) },
+	}
+	key := &skEd25519PublicKey{application: h.application, PublicKey: pub}
+	result := &kexResult{H: h.data, Signature: Marshal(h.sign(t, 0))}
+	if err := verifyHostKeySignature(key, KeyAlgoSKED25519, result); err != nil {
+		t.Errorf("host key signature with UP=0: %v", err)
+	}
+	if err := WithoutUserPresence(key).Verify(h.data, h.sign(t, 0)); err != nil {
+		t.Errorf("WithoutUserPresence with UP=0: %v", err)
+	}
+	result.H = []byte("another hash")
+	if err := verifyHostKeySignature(key, KeyAlgoSKED25519, result); err == nil {
+		t.Error("a signature of other data passed")
 	}
 }
 

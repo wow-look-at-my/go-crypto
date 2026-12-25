@@ -131,6 +131,9 @@ func noTouchAllowed(pubKey PublicKey, perms *Permissions) bool {
 	return false
 }
 
+// WithoutUserPresence returns a key that takes a signature of a security key that nobody touched.
+func WithoutUserPresence(key PublicKey) PublicKey { return skKeyWithoutUP(key) }
+
 // skKeyWithoutUP returns a PublicKey equivalent to pubKey but whose
 // Verify accepts SK signatures with the user-presence flag clear. If
 // pubKey is not (and does not wrap) an SK key, pubKey is returned

@@ -509,6 +509,13 @@ func HashHostname(hostname string) string {
 	return encodeHash(sha1HashType, salt, hash)
 }
 
+// IsHashOf reports whether a host of a known_hosts line is the hash of a
+// hostname. The hostname is not normalized before hashing.
+func IsHashOf(encoded, hostname string) bool {
+	h, err := newHashedHost(encoded)
+	return err == nil && bytes.Equal(hashHost(hostname, h.salt), h.hash)
+}
+
 func decodeHash(encoded string) (hashType string, salt, hash []byte, err error) {
 	if len(encoded) == 0 || encoded[0] != '|' {
 		err = errors.New("knownhosts: hashed host must start with '|'")

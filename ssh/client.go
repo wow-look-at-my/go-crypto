@@ -93,10 +93,6 @@ func NewClientConn(c net.Conn, addr string, config *ClientConfig) (Conn, <-chan 
 		}
 		fullConf.HostKeyAlgorithms = algos
 	}
-	if fullConf.GSSAPIKeyExchange != nil && fullConf.GSSAPIKeyExchange.Client == nil {
-		c.Close()
-		return nil, nil, nil, errors.New("ssh: GSSAPIKeyExchange has no Client")
-	}
 
 	conn := &connection{
 		sshConn: sshConn{conn: c, user: fullConf.User},
@@ -162,9 +158,6 @@ func (c *connection) clientHandshake(dialAddress string, config *ClientConfig) e
 		newTransport(c.sshConn.conn, config.Rand, true /* is client */),
 		c.clientVersion, c.serverVersion, config, dialAddress, c.sshConn.RemoteAddr())
 	c.transport = transport
-	if transport.gss != nil {
-		defer transport.gss.endSignIn()
-	}
 	if err := c.transport.waitSession(); err != nil {
 		return err
 	}
@@ -189,7 +182,8 @@ func verifyHostKeySignature(hostKey PublicKey, algo string, result *kexResult) e
 		return fmt.Errorf("ssh: invalid signature algorithm %q, expected %q", sig.Format, a)
 	}
 
-	return hostKey.Verify(result.H, sig)
+	// OpenSSH asks for the touch of a user, and never for that of a host.
+	return skKeyWithoutUP(hostKey).Verify(result.H, sig)
 }
 
 // NewSession opens a new Session for this client. (A session is a remote
@@ -424,9 +418,6 @@ type ClientConfig struct {
 
 	// PublicKeyBinding says whether public key signatures name the host key.
 	PublicKeyBinding HostBound
-
-	// GSSAPIKeyExchange, if non-nil, puts the GSSAPI key exchanges before all others.
-	GSSAPIKeyExchange *GSSAPIKeyExchange
 
 	// AuthWaitCallback, if non-nil, is invoked with true when the authentication starts to wait for the server, and with false when it no longer does.
 	AuthWaitCallback func(waiting bool)

@@ -393,6 +393,21 @@ func TestHashList(t *testing.T) {
 	testHostHash(t, testHostname, encoded)
 }
 
+func TestIsHashOf(t *testing.T) {
+	encoded := HashHostname("host.example")
+	if !IsHashOf(encoded, "host.example") {
+		t.Errorf("%s is no hash of its own host", encoded)
+	}
+	for _, other := range []string{encoded + "x", "host.example", "|1|AAAA|AAAA", "|2" + encoded[2:], ""} {
+		if IsHashOf(other, "host.example") {
+			t.Errorf("%q is taken for a hash of the host", other)
+		}
+	}
+	if IsHashOf(encoded, "other.example") {
+		t.Errorf("%s is taken for a hash of another host", encoded)
+	}
+}
+
 func testHostHash(t *testing.T, hostname, encoded string) {
 	typ, salt, hash, err := decodeHash(encoded)
 	if err != nil {

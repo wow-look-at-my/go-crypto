@@ -274,16 +274,10 @@ gbDGyT3bXMQtagvCwoW+/oMTKXiZP5jCJpEO8=
 -----END OPENSSH PRIVATE KEY-----
 `),
 	},
-}
-
-var UnsupportedCipherData = []struct {
-    Name string
-    EncryptionKey string
-    PEMBytes []byte
-} {
-	0: {
+	3: {
 		Name:              "ed25519-encrypted-chacha20-poly1305",
 		EncryptionKey:     "password",
+		IncludesPublicKey: true,
 		PEMBytes: []byte(`-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAAHWNoYWNoYTIwLXBvbHkxMzA1QG9wZW5zc2guY29tAAAABm
 JjcnlwdAAAABgAAAAQdPyPIjXDRAVHskY0yp9SWwAAAGQAAAABAAAAMwAAAAtzc2gtZWQy
@@ -294,9 +288,10 @@ vYAJZExx2XLgJFEtHCVmJjYzwxx7yC7+s6u/XjrSlZS60RHunOPKyq+C+s48sejXvmX+t5
 -----END OPENSSH PRIVATE KEY-----
 `),
 	},
-	1: {
+	4: {
 		Name:              "ed25519-encrypted-aes128-gcm",
 		EncryptionKey:     "password",
+		IncludesPublicKey: true,
 		PEMBytes: []byte(`-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAAFmFlczEyOC1nY21Ab3BlbnNzaC5jb20AAAAGYmNyeXB0AA
 AAGAAAABBeMJIOqiyFwNCvDv6f8tQeAAAAZAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAA
@@ -307,9 +302,10 @@ EuVmM0FqS8lbT2ynYSe3va0Qyw13jEO5qbtCuyG+C5GejL7kX4Z64=
 -----END OPENSSH PRIVATE KEY-----
 `),
 	},
-	2: {
+	5: {
 		Name:              "ed25519-encrypted-aes256-gcm",
 		EncryptionKey:     "password",
+		IncludesPublicKey: true,
 		PEMBytes: []byte(`-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAAFmFlczI1Ni1nY21Ab3BlbnNzaC5jb20AAAAGYmNyeXB0AA
 AAGAAAABBR1p3vH2Wr/HPL+q20L2rjAAAAZAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAA

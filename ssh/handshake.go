@@ -92,7 +92,9 @@ type handshakeTransport struct {
 	// limited by pendingPacketsSize. Once full, writes will block until the key
 	// exchange is completed or an error occurs. If not empty, it is emptied
 	// all at once when the key exchange is completed in kexLoop.
-	pendingPackets   [][]byte
+	pendingPackets [][]byte
+	// pendingBytes is the size of those packets.
+	pendingBytes     int64
 	writePacketsLeft uint32
 	writeBytesLeft   int64
 	userAuthComplete atomic.Bool // whether the user authentication phase is complete
@@ -106,9 +108,6 @@ type handshakeTransport struct {
 	// packet is sent here for the write loop to find it.
 	startKex    chan *pendingKex
 	kexLoopDone chan struct{} // closed (with writeError non-nil) when kexLoop exits
-
-	// gss is nil when GSSAPI key exchange is off.
-	gss *gssState
 
 	// data for host key checking
 	hostKeyCallback HostKeyCallback
@@ -178,9 +177,6 @@ func newClientTransport(conn keyingTransport, clientVersion, serverVersion []byt
 	t.remoteAddr = addr
 	t.hostKeyCallback = config.HostKeyCallback
 	t.bannerCallback = config.BannerCallback
-	if config.GSSAPIKeyExchange != nil {
-		t.gss = &gssState{config: config.GSSAPIKeyExchange}
-	}
 	if len(config.HostKeyAlgorithms) > 0 {
 		t.hostKeyAlgorithms = config.HostKeyAlgorithms
 	} else {
@@ -327,9 +323,7 @@ func (t *handshakeTransport) recordWriteError(err error) {
 }
 
 func (t *handshakeTransport) requestKeyExchange() {
-	// A delayed compression can start between our kexInit and its answer, so
-	// the peer could not read the kexInit.
-	if !t.userAuthComplete.Load() && (t.config.OpenSSHCompat || slices.Contains(t.config.Compressions, CompressionZlibOpenSSH)) {
+	if !t.canExchange() {
 		return
 	}
 	select {
@@ -337,6 +331,13 @@ func (t *handshakeTransport) requestKeyExchange() {
 	default:
 		// something already requested a kex, so do nothing.
 	}
+}
+
+// canExchange reports whether a key exchange can start now. A delayed
+// compression can start between our kexInit and its answer, so the peer could
+// not read the kexInit.
+func (t *handshakeTransport) canExchange() bool {
+	return t.userAuthComplete.Load() || !t.config.OpenSSHCompat && !slices.Contains(t.config.Compressions, CompressionZlibOpenSSH)
 }
 
 func (t *handshakeTransport) resetWriteThresholds() {
@@ -432,6 +433,9 @@ write:
 			}
 		}
 		t.pendingPackets = t.pendingPackets[:0]
+		// They went out under the new keys. The write that comes next asks for an exchange when these reached the limit.
+		t.writeBytesLeft -= t.pendingBytes
+		t.pendingBytes = 0
 		// Unblock writePacket if waiting for KEX.
 		t.writeCond.Broadcast()
 		t.mu.Unlock()
@@ -601,10 +605,7 @@ func (t *handshakeTransport) sendKexInit() error {
 		}
 	} else {
 		msg.ServerHostKeyAlgos = t.hostKeyAlgorithms
-		msg.KexAlgos = slices.Concat(t.gss.names(), t.compatKeyExchanges())
-		if len(t.gss.names()) > 0 {
-			msg.ServerHostKeyAlgos = append(slices.Clone(t.hostKeyAlgorithms), hostKeyNull)
-		}
+		msg.KexAlgos = slices.Clone(t.compatKeyExchanges())
 
 		// As a client we opt in to receiving SSH_MSG_EXT_INFO so we know what
 		// algorithms the server supports for public key authentication. See RFC
@@ -637,18 +638,39 @@ func (t *handshakeTransport) sendKexInit() error {
 
 var errSendBannerPhase = errors.New("ssh: SendAuthBanner outside of authentication phase")
 
-// waitForRoom waits until the queue of a key exchange has room for a packet, or
+// waitForRoom waits until the queue of a key exchange has room for data, or
 // an error occurs.
 func (t *handshakeTransport) waitForRoom() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for t.sentInitMsg != nil && t.writeError == nil && len(t.pendingPackets) >= maxPendingPackets {
+	for t.writeError == nil && t.exchanging() && t.queueFull(true) {
 		t.writeCond.Wait()
 	}
 }
 
 func (t *handshakeTransport) writePacket(p []byte) error {
 	return t.sendPacket(p, true)
+}
+
+// exchanging reports whether packets wait for new keys. It asks for the
+// exchange once the ones carried all they may.
+func (t *handshakeTransport) exchanging() bool {
+	if t.sentInitMsg != nil {
+		return true
+	}
+	if t.writeBytesLeft > 0 && t.writePacketsLeft > 0 || !t.canExchange() {
+		return false
+	}
+	t.requestKeyExchange()
+	return true
+}
+
+// queueFull reports whether a packet waits for the end of the key exchange. Data
+// also waits once the queue holds all that one key may carry. No other packet
+// does, because the peer can need it to go on.
+func (t *handshakeTransport) queueFull(data bool) bool {
+	limit := t.config.RekeyThreshold
+	return len(t.pendingPackets) >= maxPendingPackets || data && limit > 0 && uint64(t.pendingBytes) >= limit
 }
 
 // sendPacket is writePacket. With no wait, it goes over the limit of
@@ -674,34 +696,24 @@ func (t *handshakeTransport) sendPacket(p []byte, wait bool) error {
 		return t.writeError
 	}
 
-	if t.sentInitMsg != nil {
-		if len(t.pendingPackets) < maxPendingPackets || !wait {
+	for t.exchanging() {
+		if !wait || !t.queueFull(p[0] == msgChannelData || p[0] == msgChannelExtendedData) {
 			// Copy the packet so the writer can reuse the buffer.
 			cp := make([]byte, len(p))
 			copy(cp, p)
 			t.pendingPackets = append(t.pendingPackets, cp)
+			t.pendingBytes += int64(len(cp))
 			return nil
 		}
-		for t.sentInitMsg != nil {
-			// Block and wait for KEX to complete or an error.
-			t.writeCond.Wait()
-			if t.writeError != nil {
-				return t.writeError
-			}
+		// Block and wait for KEX to complete or an error.
+		t.writeCond.Wait()
+		if t.writeError != nil {
+			return t.writeError
 		}
 	}
 
-	if t.writeBytesLeft > 0 {
-		t.writeBytesLeft -= int64(len(p))
-	} else {
-		t.requestKeyExchange()
-	}
-
-	if t.writePacketsLeft > 0 {
-		t.writePacketsLeft--
-	} else {
-		t.requestKeyExchange()
-	}
+	t.writeBytesLeft -= int64(len(p))
+	t.writePacketsLeft--
 	t.clock.packet()
 
 	if err := t.pushPacket(p); err != nil {
@@ -761,14 +773,6 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 	if err != nil {
 		return err
 	}
-	if algs.HostKey == hostKeyNull && !isGSSKeyExchange(algs.KeyExchange) {
-		// Only GSSAPI can prove a server with no host key.
-		return &AlgorithmNegotiationError{
-			What:                "host key",
-			SupportedAlgorithms: clientInit.ServerHostKeyAlgos,
-			RequestedAlgorithms: serverInit.ServerHostKeyAlgos,
-		}
-	}
 
 	if t.sessionID == nil && ((isClient && slices.Contains(serverInit.KexAlgos, kexStrictServer)) || (!isClient && slices.Contains(clientInit.KexAlgos, kexStrictClient))) {
 		t.strictMode = true
@@ -796,9 +800,6 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 	}
 
 	kex, ok := kexAlgoMap[algs.KeyExchange]
-	if !ok {
-		kex, ok = t.gss.method(algs.KeyExchange, t.compatGroupBits(algs))
-	}
 	if !ok {
 		return fmt.Errorf("ssh: unexpected key exchange algorithm %v", algs.KeyExchange)
 	}
