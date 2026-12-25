@@ -5,6 +5,7 @@
 package ssh
 
 import (
+	"errors"
 	"fmt"
 	"net"
 )
@@ -85,6 +86,20 @@ type AlgorithmsConnMetadata interface {
 	Algorithms() NegotiatedAlgorithms
 }
 
+// HandshakeMetadata is what the first key exchange of a connection settled.
+type HandshakeMetadata interface {
+	AlgorithmsConnMetadata
+
+	// HostKey is the host key of the server. It is nil when GSSAPI alone proved the server.
+	HostKey() PublicKey
+
+	// HostKeySignature is the signature of the SessionID that the host key made.
+	HostKeySignature() []byte
+}
+
+// ErrNoPing is returned by Ping when the server did not announce that it answers.
+var ErrNoPing = errors.New("ssh: the server takes no ping")
+
 // DiscardRequests consumes and rejects all requests from the
 // passed-in channel.
 func DiscardRequests(in <-chan *Request) {
@@ -107,6 +122,9 @@ type connTransport interface {
 type connection struct {
 	transport connTransport
 	sshConn
+
+	// extensions are what a server announced in SSH_MSG_EXT_INFO, see RFC 8308.
+	extensions map[string][]byte
 
 	// The connection protocol.
 	*mux
@@ -163,4 +181,26 @@ func (c *sshConn) ServerVersion() []byte {
 
 func (c *connection) Algorithms() NegotiatedAlgorithms {
 	return c.transport.getAlgorithms()
+}
+
+// HostKey implements HandshakeMetadata.
+func (c *connection) HostKey() PublicKey {
+	t, ok := c.transport.(*handshakeTransport)
+	if !ok || len(t.firstHostKey) == 0 {
+		return nil
+	}
+	key, err := ParsePublicKey(t.firstHostKey)
+	if err != nil {
+		return nil
+	}
+	return key
+}
+
+// HostKeySignature implements HandshakeMetadata.
+func (c *connection) HostKeySignature() []byte {
+	t, ok := c.transport.(*handshakeTransport)
+	if !ok {
+		return nil
+	}
+	return dup(t.firstSignature)
 }

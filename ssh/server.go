@@ -574,7 +574,8 @@ func isAlgoCompatible(algo, sigFormat string) bool {
 		return true
 	}
 	// Standard case: the underlying algorithm must match the signature format.
-	return underlyingAlgo(algo) == sigFormat
+	algo = underlyingAlgo(algo)
+	return algo == sigFormat || isSKECDSAFormat(algo, sigFormat)
 }
 
 // ServerAuthError represents server authentication errors and is
@@ -869,7 +870,7 @@ userAuthLoop:
 				// ssh-rsa-cert-v01@openssh.com algorithm with ssh-rsa public
 				// key type. The algorithm and public key type must be
 				// consistent: both must be certificate algorithms, or neither.
-				if !slices.Contains(algorithmsForKeyFormat(pubKey.Type()), algo) {
+				if keyFormatForAlgorithm(algo) != pubKey.Type() {
 					authErr = fmt.Errorf("ssh: public key type %q not compatible with selected algorithm %q",
 						pubKey.Type(), algo)
 					break

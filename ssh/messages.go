@@ -24,6 +24,11 @@ const (
 	msgNewKeys       = 21
 )
 
+// See RFC 4253, section 11.4.
+type unimplementedMsg struct {
+	Sequence uint32 `sshtype:"3"`
+}
+
 // SSH messages:
 //
 // These structures mirror the wire format of the corresponding SSH messages.
@@ -183,6 +188,14 @@ type userAuthBannerMsg struct {
 	Rest     []byte `ssh:"rest"`
 }
 
+// See RFC 4252, section 8
+const msgUserAuthPasswdChangeReq = 60
+
+type userAuthPasswdChangeReqMsg struct {
+	Prompt   string `sshtype:"60"`
+	Language string
+}
+
 // See RFC 4256, section 3.2
 const msgUserAuthInfoRequest = 60
 const msgUserAuthInfoResponse = 61
@@ -333,17 +346,17 @@ type userAuthGSSAPIMIC struct {
 }
 
 // See RFC 4462, section 3.9
-const msgUserAuthGSSAPIErrTok = 64
+const msgUserAuthGSSAPIErrTok = 65
 
 type userAuthGSSAPIErrTok struct {
-	ErrorToken []byte `sshtype:"64"`
+	ErrorToken []byte `sshtype:"65"`
 }
 
 // See RFC 4462, section 3.8
-const msgUserAuthGSSAPIError = 65
+const msgUserAuthGSSAPIError = 64
 
 type userAuthGSSAPIError struct {
-	MajorStatus uint32 `sshtype:"65"`
+	MajorStatus uint32 `sshtype:"64"`
 	MinorStatus uint32
 	Message     string
 	LanguageTag string

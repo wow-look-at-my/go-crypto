@@ -6,6 +6,7 @@ package ssh
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -30,43 +31,24 @@ const maxAuthClientTried = 64
 // clientAuthenticate authenticates with the remote server. See RFC 4252.
 func (c *connection) clientAuthenticate(config *ClientConfig) error {
 	// initiate user auth session
-	if err := c.transport.writePacket(Marshal(&serviceRequestMsg{serviceUserAuth})); err != nil {
-		return err
-	}
-	packet, err := c.transport.readPacket()
-	if err != nil {
+	c.extensions = make(map[string][]byte)
+	conn := &authConn{conn: c, config: config}
+	if err := conn.writePacket(Marshal(&serviceRequestMsg{serviceUserAuth})); err != nil {
 		return err
 	}
 	// The server may choose to send a SSH_MSG_EXT_INFO at this point (if we
 	// advertised willingness to receive one, which we always do) or not. See
-	// RFC 8308, Section 2.4.
-	extensions := make(map[string][]byte)
-	if len(packet) > 0 && packet[0] == msgExtInfo {
-		var extInfo extInfoMsg
-		if err := Unmarshal(packet, &extInfo); err != nil {
-			return err
-		}
-		payload := extInfo.Payload
-		for i := uint32(0); i < extInfo.NumExtensions; i++ {
-			name, rest, ok := parseString(payload)
-			if !ok {
-				return parseError(msgExtInfo)
-			}
-			value, rest, ok := parseString(rest)
-			if !ok {
-				return parseError(msgExtInfo)
-			}
-			extensions[string(name)] = value
-			payload = rest
-		}
-		packet, err = c.transport.readPacket()
-		if err != nil {
-			return err
-		}
-	}
-	var serviceAccept serviceAcceptMsg
-	if err := Unmarshal(packet, &serviceAccept); err != nil {
+	// RFC 8308, Section 2.4. The authConn takes it.
+	packet, err := conn.readPacket()
+	if err != nil {
 		return err
+	}
+	// Some old servers leave out the name of the service.
+	if len(packet) != 1 || packet[0] != msgServiceAccept {
+		var serviceAccept serviceAcceptMsg
+		if err := Unmarshal(packet, &serviceAccept); err != nil {
+			return err
+		}
 	}
 
 	// during the authentication phase the client first attempts the "none" method
@@ -77,12 +59,12 @@ func (c *connection) clientAuthenticate(config *ClientConfig) error {
 
 	sessionID := c.transport.getSessionID()
 	for auth := AuthMethod(new(noneAuth)); auth != nil; {
-		ok, methods, err := auth.auth(sessionID, config.User, c.transport, config.Rand, extensions)
+		ok, methods, err := auth.auth(sessionID, config.User, conn, config.Rand, c.extensions)
+		if conn.broken != nil {
+			// The connection ended, so there is no other method to try.
+			return conn.broken
+		}
 		if err != nil {
-			// On disconnect, return error immediately
-			if _, isDisconnect := err.(*disconnectMsg); isDisconnect {
-				return err
-			}
 			// We return the error later if there is no other method
 			// left to try.
 			ok = authFailure
@@ -217,7 +199,50 @@ func (cb passwordCallback) auth(session []byte, user string, c packetConn, rand 
 		return authFailure, nil, err
 	}
 
-	return handleAuthResponse(c)
+	for {
+		packet, err := c.readPacket()
+		if err != nil {
+			return authFailure, nil, err
+		}
+		if packet[0] != msgUserAuthPasswdChangeReq {
+			return parseAuthResponse(packet)
+		}
+		if err := changePassword(packet, user, c); err != nil {
+			return authFailure, nil, err
+		}
+	}
+}
+
+// changePassword answers a server that wants a new password, see RFC 4252, section 8.
+func changePassword(packet []byte, user string, c packetConn) error {
+	type passwordChangeMsg struct {
+		User     string `sshtype:"50"`
+		Service  string
+		Method   string
+		Reply    bool
+		Old, New string
+	}
+
+	var req userAuthPasswdChangeReqMsg
+	if err := Unmarshal(packet, &req); err != nil {
+		return err
+	}
+	change := clientConfig(c).PasswordChangeCallback
+	if change == nil {
+		return errors.New("ssh: the server wants a new password")
+	}
+	old, changed, err := change(req.Prompt, req.Language)
+	if err != nil {
+		return err
+	}
+	return c.writePacket(Marshal(&passwordChangeMsg{
+		User:    user,
+		Service: serviceSSH,
+		Method:  "password",
+		Reply:   true,
+		Old:     old,
+		New:     changed,
+	}))
 }
 
 func (cb passwordCallback) method() string {
@@ -337,6 +362,10 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 	// attempt to authenticate with the valid key.  If not the client will repeat
 	// the process with the remaining keys.
 
+	hostKey, err := boundHostKey(c, extensions)
+	if err != nil {
+		return authFailure, nil, err
+	}
 	signers, err := cb()
 	if err != nil {
 		return authFailure, nil, err
@@ -348,17 +377,20 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 	for idx := 0; idx < len(signers); idx++ {
 		signer := signers[idx]
 		pub := signer.PublicKey()
-		as, algo, err := pickSignatureAlgorithm(signer, extensions)
-		if err != nil && errSigAlgo == nil {
+		as, algo, err := pickSignatureAlgorithm(signer, compatExtensions(c, pub, extensions))
+		if err != nil {
 			// If we cannot negotiate a signature algorithm store the first
 			// error so we can return it to provide a more meaningful message if
 			// no other signers work.
-			errSigAlgo = err
+			errSigAlgo = cmp.Or(errSigAlgo, err)
 			continue
 		}
-		ok, err := validateKey(pub, algo, user, c)
+		ok, left, err := validateKey(pub, algo, user, c)
 		if err != nil {
 			return authFailure, nil, err
+		}
+		if left != nil {
+			methods = left
 		}
 		// OpenSSH 7.2-7.7 advertises support for rsa-sha2-256 and rsa-sha2-512
 		// in the "server-sig-algs" extension but doesn't support these
@@ -380,14 +412,25 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 		}
 
 		pubKey := pub.Marshal()
+		method := cb.method()
+		if hostKey != nil {
+			method = "publickey-hostbound-v00@openssh.com"
+		}
 		data := buildDataSignedForAuth(session, userAuthRequestMsg{
 			User:    user,
 			Service: serviceSSH,
-			Method:  cb.method(),
+			Method:  method,
 		}, algo, pubKey)
+		var bound []byte
+		if hostKey != nil {
+			bound = appendString(nil, string(hostKey))
+			data = append(data, bound...)
+		}
 		sign, err := as.SignWithAlgorithm(rand, data, underlyingAlgo(algo))
 		if err != nil {
-			return authFailure, nil, err
+			// This key does not sign, and the next one can.
+			errSigAlgo = cmp.Or(errSigAlgo, err)
+			continue
 		}
 
 		// manually wrap the serialized signature in a string
@@ -397,11 +440,11 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 		msg := publickeyAuthMsg{
 			User:     user,
 			Service:  serviceSSH,
-			Method:   cb.method(),
+			Method:   method,
 			HasSig:   true,
 			Algoname: algo,
 			PubKey:   pubKey,
-			Sig:      sig,
+			Sig:      append(bound, sig...),
 		}
 		p := Marshal(&msg)
 		if err := c.writePacket(p); err != nil {
@@ -425,8 +468,9 @@ func (cb publicKeyCallback) auth(session []byte, user string, c packetConn, rand
 	return authFailure, methods, errSigAlgo
 }
 
-// validateKey validates the key provided is acceptable to the server.
-func validateKey(key PublicKey, algo string, user string, c packetConn) (bool, error) {
+// validateKey validates the key provided is acceptable to the server. If not, it
+// returns the methods that the server accepts.
+func validateKey(key PublicKey, algo string, user string, c packetConn) (bool, []string, error) {
 	pubKey := key.Marshal()
 	msg := publickeyAuthMsg{
 		User:     user,
@@ -437,47 +481,42 @@ func validateKey(key PublicKey, algo string, user string, c packetConn) (bool, e
 		PubKey:   pubKey,
 	}
 	if err := c.writePacket(Marshal(&msg)); err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	return confirmKeyAck(key, c)
 }
 
-func confirmKeyAck(key PublicKey, c packetConn) (bool, error) {
+func confirmKeyAck(key PublicKey, c packetConn) (bool, []string, error) {
 	pubKey := key.Marshal()
 
-	for {
-		packet, err := c.readPacket()
-		if err != nil {
-			return false, err
+	packet, err := c.readPacket()
+	if err != nil {
+		return false, nil, err
+	}
+	switch packet[0] {
+	case msgUserAuthPubKeyOk:
+		var msg userAuthPubKeyOkMsg
+		if err := Unmarshal(packet, &msg); err != nil {
+			return false, nil, err
 		}
-		switch packet[0] {
-		case msgUserAuthBanner:
-			if err := handleBannerResponse(c, packet); err != nil {
-				return false, err
-			}
-		case msgUserAuthPubKeyOk:
-			var msg userAuthPubKeyOkMsg
-			if err := Unmarshal(packet, &msg); err != nil {
-				return false, err
-			}
-			// According to RFC 4252 Section 7 the algorithm in
-			// SSH_MSG_USERAUTH_PK_OK should match that of the request but some
-			// servers send the key type instead. OpenSSH allows any algorithm
-			// that matches the public key, so we do the same.
-			// https://github.com/openssh/openssh-portable/blob/86bdd385/sshconnect2.c#L709
-			if !slices.Contains(algorithmsForKeyFormat(key.Type()), msg.Algo) {
-				return false, nil
-			}
-			if !bytes.Equal(msg.PubKey, pubKey) {
-				return false, nil
-			}
-			return true, nil
-		case msgUserAuthFailure:
-			return false, nil
-		default:
-			return false, unexpectedMessageError(msgUserAuthPubKeyOk, packet[0])
+		// According to RFC 4252 Section 7 the algorithm in
+		// SSH_MSG_USERAUTH_PK_OK should match that of the request but some
+		// servers send the key type instead. OpenSSH allows any algorithm
+		// that matches the public key, so we do the same.
+		// https://github.com/openssh/openssh-portable/blob/86bdd385/sshconnect2.c#L709
+		if !slices.Contains(algorithmsForKeyFormat(key.Type()), msg.Algo) {
+			return false, nil, nil
 		}
+		if !bytes.Equal(msg.PubKey, pubKey) {
+			return false, nil, nil
+		}
+		return true, nil, nil
+	case msgUserAuthFailure:
+		_, methods, err := parseAuthResponse(packet)
+		return false, methods, err
+	default:
+		return false, nil, unexpectedMessageError(msgUserAuthPubKeyOk, packet[0])
 	}
 }
 
@@ -497,38 +536,29 @@ func PublicKeysCallback(getSigners func() (signers []Signer, err error)) AuthMet
 // along with a list of remaining authentication methods to try next and
 // an error if an unexpected response was received.
 func handleAuthResponse(c packetConn) (authResult, []string, error) {
-	gotMsgExtInfo := false
-	for {
-		packet, err := c.readPacket()
-		if err != nil {
+	packet, err := c.readPacket()
+	if err != nil {
+		return authFailure, nil, err
+	}
+	return parseAuthResponse(packet)
+}
+
+// parseAuthResponse is handleAuthResponse for a packet that is read already.
+func parseAuthResponse(packet []byte) (authResult, []string, error) {
+	switch packet[0] {
+	case msgUserAuthFailure:
+		var msg userAuthFailureMsg
+		if err := Unmarshal(packet, &msg); err != nil {
 			return authFailure, nil, err
 		}
-
-		switch packet[0] {
-		case msgUserAuthBanner:
-			if err := handleBannerResponse(c, packet); err != nil {
-				return authFailure, nil, err
-			}
-		case msgExtInfo:
-			// Ignore post-authentication RFC 8308 extensions, once.
-			if gotMsgExtInfo {
-				return authFailure, nil, unexpectedMessageError(msgUserAuthSuccess, packet[0])
-			}
-			gotMsgExtInfo = true
-		case msgUserAuthFailure:
-			var msg userAuthFailureMsg
-			if err := Unmarshal(packet, &msg); err != nil {
-				return authFailure, nil, err
-			}
-			if msg.PartialSuccess {
-				return authPartialSuccess, msg.Methods, nil
-			}
-			return authFailure, msg.Methods, nil
-		case msgUserAuthSuccess:
-			return authSuccess, nil, nil
-		default:
-			return authFailure, nil, unexpectedMessageError(msgUserAuthSuccess, packet[0])
+		if msg.PartialSuccess {
+			return authPartialSuccess, msg.Methods, nil
 		}
+		return authFailure, msg.Methods, nil
+	case msgUserAuthSuccess:
+		return authSuccess, nil, nil
+	default:
+		return authFailure, nil, unexpectedMessageError(msgUserAuthSuccess, packet[0])
 	}
 }
 
@@ -569,7 +599,26 @@ func (cb KeyboardInteractiveChallenge) method() string {
 	return "keyboard-interactive"
 }
 
+// KeyboardInteractiveDevices is KeyboardInteractive with a list of the devices
+// that the server is to ask with, such as "pam" or "bsdauth".
+func KeyboardInteractiveDevices(challenge KeyboardInteractiveChallenge, devices string) AuthMethod {
+	return &keyboardInteractiveDevices{challenge, devices}
+}
+
+type keyboardInteractiveDevices struct {
+	KeyboardInteractiveChallenge
+	devices string
+}
+
+func (k *keyboardInteractiveDevices) auth(session []byte, user string, c packetConn, rand io.Reader, _ map[string][]byte) (authResult, []string, error) {
+	return k.authDevices(user, c, k.devices)
+}
+
 func (cb KeyboardInteractiveChallenge) auth(session []byte, user string, c packetConn, rand io.Reader, _ map[string][]byte) (authResult, []string, error) {
+	return cb.authDevices(user, c, "")
+}
+
+func (cb KeyboardInteractiveChallenge) authDevices(user string, c packetConn, devices string) (authResult, []string, error) {
 	type initiateMsg struct {
 		User       string `sshtype:"50"`
 		Service    string
@@ -579,14 +628,14 @@ func (cb KeyboardInteractiveChallenge) auth(session []byte, user string, c packe
 	}
 
 	if err := c.writePacket(Marshal(&initiateMsg{
-		User:    user,
-		Service: serviceSSH,
-		Method:  "keyboard-interactive",
+		User:       user,
+		Service:    serviceSSH,
+		Method:     "keyboard-interactive",
+		Submethods: devices,
 	})); err != nil {
 		return authFailure, nil, err
 	}
 
-	gotMsgExtInfo := false
 	gotUserAuthInfoRequest := false
 	for {
 		packet, err := c.readPacket()
@@ -596,18 +645,6 @@ func (cb KeyboardInteractiveChallenge) auth(session []byte, user string, c packe
 
 		// like handleAuthResponse, but with less options.
 		switch packet[0] {
-		case msgUserAuthBanner:
-			if err := handleBannerResponse(c, packet); err != nil {
-				return authFailure, nil, err
-			}
-			continue
-		case msgExtInfo:
-			// Ignore post-authentication RFC 8308 extensions, once.
-			if gotMsgExtInfo {
-				return authFailure, nil, unexpectedMessageError(msgUserAuthInfoRequest, packet[0])
-			}
-			gotMsgExtInfo = true
-			continue
 		case msgUserAuthInfoRequest:
 			// OK
 		case msgUserAuthFailure:
@@ -690,6 +727,10 @@ func (r *retryableAuthMethod) auth(session []byte, user string, c packetConn, ra
 		if ok != authFailure || err != nil { // either success, partial success or error terminate
 			return ok, methods, err
 		}
+		if methods != nil && !slices.Contains(methods, r.method()) {
+			// The server takes no more of this method.
+			return ok, methods, err
+		}
 	}
 	return ok, methods, err
 }
@@ -748,9 +789,13 @@ func (g *gssAPIWithMICCallback) auth(session []byte, user string, c packetConn, 
 	// See RFC 4462 section 3.3.
 	// OpenSSH supports Kerberos V5 mechanism only for GSS-API authentication,so I don't want to check
 	// selected mech if it is valid.
-	packet, err := c.readPacket()
+	server := gssapiAnswers{c: c}
+	packet, err := server.next()
 	if err != nil {
 		return authFailure, nil, err
+	}
+	if packet[0] != msgUserAuthGSSAPIResponse {
+		return server.end(packet)
 	}
 	userAuthGSSAPIResp := &userAuthGSSAPIResponse{}
 	if err := Unmarshal(packet, userAuthGSSAPIResp); err != nil {
@@ -776,37 +821,18 @@ func (g *gssAPIWithMICCallback) auth(session []byte, user string, c packetConn, 
 		if !needContinue {
 			break
 		}
-		packet, err = c.readPacket()
+		packet, err = server.next()
 		if err != nil {
 			return authFailure, nil, err
 		}
-		switch packet[0] {
-		case msgUserAuthFailure:
-			var msg userAuthFailureMsg
-			if err := Unmarshal(packet, &msg); err != nil {
-				return authFailure, nil, err
-			}
-			if msg.PartialSuccess {
-				return authPartialSuccess, msg.Methods, nil
-			}
-			return authFailure, msg.Methods, nil
-		case msgUserAuthGSSAPIError:
-			userAuthGSSAPIErrorResp := &userAuthGSSAPIError{}
-			if err := Unmarshal(packet, userAuthGSSAPIErrorResp); err != nil {
-				return authFailure, nil, err
-			}
-			return authFailure, nil, fmt.Errorf("GSS-API Error:\n"+
-				"Major Status: %d\n"+
-				"Minor Status: %d\n"+
-				"Error Message: %q\n", userAuthGSSAPIErrorResp.MajorStatus, userAuthGSSAPIErrorResp.MinorStatus,
-				userAuthGSSAPIErrorResp.Message)
-		case msgUserAuthGSSAPIToken:
-			userAuthGSSAPITokenReq := &userAuthGSSAPIToken{}
-			if err := Unmarshal(packet, userAuthGSSAPITokenReq); err != nil {
-				return authFailure, nil, err
-			}
-			token = userAuthGSSAPITokenReq.Token
+		if packet[0] != msgUserAuthGSSAPIToken {
+			return server.end(packet)
 		}
+		userAuthGSSAPITokenReq := &userAuthGSSAPIToken{}
+		if err := Unmarshal(packet, userAuthGSSAPITokenReq); err != nil {
+			return authFailure, nil, err
+		}
+		token = userAuthGSSAPITokenReq.Token
 	}
 	// Binding Encryption Keys.
 	// See RFC 4462 section 3.5.
@@ -820,7 +846,51 @@ func (g *gssAPIWithMICCallback) auth(session []byte, user string, c packetConn, 
 	})); err != nil {
 		return authFailure, nil, err
 	}
-	return handleAuthResponse(c)
+	packet, err = server.next()
+	if err != nil {
+		return authFailure, nil, err
+	}
+	return server.end(packet)
+}
+
+// gssapiAnswers reads the answers of the server. The end of the method comes
+// after an error of GSS-API, so an error is only kept.
+type gssapiAnswers struct {
+	c   packetConn
+	err error
+}
+
+func (g *gssapiAnswers) next() ([]byte, error) {
+	for {
+		packet, err := g.c.readPacket()
+		if err != nil {
+			return nil, err
+		}
+		switch packet[0] {
+		case msgUserAuthGSSAPIError:
+			resp := &userAuthGSSAPIError{}
+			if err := Unmarshal(packet, resp); err != nil {
+				return nil, err
+			}
+			g.err = fmt.Errorf("GSS-API Error:\n"+
+				"Major Status: %d\n"+
+				"Minor Status: %d\n"+
+				"Error Message: %q\n", resp.MajorStatus, resp.MinorStatus, resp.Message)
+		case msgUserAuthGSSAPIErrTok:
+			g.err = cmp.Or(g.err, errors.New("ssh: the server refuses the GSS-API token"))
+		default:
+			return packet, nil
+		}
+	}
+}
+
+// end returns the result of the method, for a packet that carries no token.
+func (g *gssapiAnswers) end(packet []byte) (authResult, []string, error) {
+	result, methods, err := parseAuthResponse(packet)
+	if err == nil && result == authFailure {
+		err = g.err
+	}
+	return result, methods, err
 }
 
 func (g *gssAPIWithMICCallback) method() string {

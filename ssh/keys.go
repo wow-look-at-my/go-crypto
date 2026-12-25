@@ -59,6 +59,15 @@ const (
 	// of [SSH-COMPOSITE-SIGS].
 	KeyAlgoMLDSA44Ed25519 = "ssh-mldsa44-ed25519"
 
+	// KeyAlgoMLDSA87P384 is the ML-DSA-87 and ECDSA P-384 composite algorithm of [SSH-COMPOSITE-SIGS].
+	KeyAlgoMLDSA87P384 = "ssh-mldsa87-p384"
+
+	KeyAlgoSKECDSA384 = "sk-ecdsa-sha2-nistp384@openssh.com"
+
+	// KeyAlgoWebAuthnSKECDSA256 and KeyAlgoWebAuthnSKECDSA384 are only public key algorithms.
+	KeyAlgoWebAuthnSKECDSA256 = "webauthn-sk-ecdsa-sha2-nistp256@openssh.com"
+	KeyAlgoWebAuthnSKECDSA384 = "webauthn-sk-ecdsa-sha2-nistp384@openssh.com"
+
 	// KeyAlgoRSASHA256 and KeyAlgoRSASHA512 are only public key algorithms, not
 	// public key formats, so they can't appear as a PublicKey.Type. The
 	// corresponding PublicKey.Type is KeyAlgoRSA. See RFC 8332, Section 2.
@@ -83,18 +92,19 @@ func parsePubKey(in []byte, algo string) (pubKey PublicKey, rest []byte, err err
 		return parseRSA(in)
 	case KeyAlgoECDSA256, KeyAlgoECDSA384, KeyAlgoECDSA521:
 		return parseECDSA(in, algo)
-	case KeyAlgoSKECDSA256:
-		return parseSKECDSA(in)
+	case KeyAlgoSKECDSA256, KeyAlgoSKECDSA384:
+		return parseSKECDSA(in, algo)
 	case KeyAlgoED25519:
 		return parseED25519(in)
 	case KeyAlgoSKED25519:
 		return parseSKEd25519(in)
 	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87:
 		return parseMLDSA(in, algo)
-	case KeyAlgoMLDSA44Ed25519:
+	case KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		return parseComposite(in, algo)
 	case CertAlgoRSAv01, CertAlgoECDSA256v01, CertAlgoECDSA384v01, CertAlgoECDSA521v01, CertAlgoSKECDSA256v01, CertAlgoED25519v01, CertAlgoSKED25519v01,
-		CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go, CertAlgoMLDSA44Ed25519:
+		CertAlgoMLDSA44v01Go, CertAlgoMLDSA65v01Go, CertAlgoMLDSA87v01Go, CertAlgoMLDSA44Ed25519,
+		CertAlgoSKECDSA384v01, CertAlgoMLDSA87P384:
 		cert, err := parseCert(in, certKeyAlgoNames[algo])
 		if err != nil {
 			return nil, nil, err
@@ -794,6 +804,35 @@ type skFields struct {
 	Counter uint32
 }
 
+// webAuthnFields holds the additional fields of a signature that a web
+// browser made.
+type webAuthnFields struct {
+	Flags      byte
+	Counter    uint32
+	Origin     string
+	ClientData []byte
+	Extensions []byte
+}
+
+// check reports whether the browser made the signature for data.
+func (w *webAuthnFields) check(data []byte) error {
+	const (
+		flagAttestedData = 0x40
+		flagExtensions   = 0x80
+	)
+	if strings.ContainsAny(w.Origin, "\"\x00") || w.Flags&flagAttestedData != 0 ||
+		(w.Flags&flagExtensions != 0) != (len(w.Extensions) > 0) {
+		return errors.New("ssh: malformed WebAuthn signature")
+	}
+	// A browser writes these fields first, and always in this form.
+	want := `{"type":"webauthn.get","challenge":"` + base64.RawURLEncoding.EncodeToString(data) +
+		`","origin":"` + w.Origin + `"`
+	if !bytes.HasPrefix(w.ClientData, []byte(want)) {
+		return errors.New("ssh: WebAuthn signature is for other data")
+	}
+	return nil
+}
+
 // flagUserPresence is the "user present" bit (UP) in the SK signature
 // flags, matching the FIDO CTAP2 authenticatorData UP flag. See
 // openssh/PROTOCOL.u2f.
@@ -816,14 +855,20 @@ type skECDSAPublicKey struct {
 }
 
 func (k *skECDSAPublicKey) Type() string {
+	if k.Curve == elliptic.P384() {
+		return KeyAlgoSKECDSA384
+	}
 	return KeyAlgoSKECDSA256
 }
 
 func (k *skECDSAPublicKey) nistID() string {
+	if k.Curve == elliptic.P384() {
+		return "nistp384"
+	}
 	return "nistp256"
 }
 
-func parseSKECDSA(in []byte) (out PublicKey, rest []byte, err error) {
+func parseSKECDSA(in []byte, algo string) (out PublicKey, rest []byte, err error) {
 	var w struct {
 		Curve       string
 		KeyBytes    []byte
@@ -838,10 +883,13 @@ func parseSKECDSA(in []byte) (out PublicKey, rest []byte, err error) {
 	key := new(skECDSAPublicKey)
 	key.application = w.Application
 
-	if w.Curve != "nistp256" {
+	key.Curve = elliptic.P256()
+	if algo == KeyAlgoSKECDSA384 {
+		key.Curve = elliptic.P384()
+	}
+	if w.Curve != key.nistID() {
 		return nil, nil, errors.New("ssh: unsupported curve")
 	}
-	key.Curve = elliptic.P256()
 
 	key.X, key.Y = elliptic.Unmarshal(key.Curve, w.KeyBytes)
 	if key.X == nil || key.Y == nil {
@@ -870,20 +918,14 @@ func (k *skECDSAPublicKey) Marshal() []byte {
 }
 
 func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
-	if sig.Format != k.Type() {
+	if !isSKECDSAFormat(k.Type(), sig.Format) {
 		return fmt.Errorf("ssh: signature type %q for key type %q", sig.Format, k.Type())
 	}
 	hash, err := hashFunc(sig.Format)
 	if err != nil {
 		return err
 	}
-	h := hash.New()
-	h.Write([]byte(k.application))
-	appDigest := h.Sum(nil)
-
-	h.Reset()
-	h.Write(data)
-	dataDigest := h.Sum(nil)
+	appDigest := sha256.Sum256([]byte(k.application))
 
 	var ecSig struct {
 		R *big.Int
@@ -894,9 +936,24 @@ func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
 	}
 
 	var skf skFields
-	if err := Unmarshal(sig.Rest, &skf); err != nil {
-		return err
+	var extensions []byte
+	if sig.Format == k.Type() {
+		if err := Unmarshal(sig.Rest, &skf); err != nil {
+			return err
+		}
+	} else {
+		var w webAuthnFields
+		if err := Unmarshal(sig.Rest, &w); err != nil {
+			return err
+		}
+		if err := w.check(data); err != nil {
+			return err
+		}
+		// The browser signs what it made of the data.
+		data, extensions = w.ClientData, w.Extensions
+		skf = skFields{Flags: w.Flags, Counter: w.Counter}
 	}
+	dataDigest := sha256.Sum256(data)
 
 	if skf.Flags&flagUserPresence == 0 && !k.noTouchRequired {
 		return errSKMissingUserPresence
@@ -906,17 +963,19 @@ func (k *skECDSAPublicKey) Verify(data []byte, sig *Signature) error {
 		ApplicationDigest []byte `ssh:"rest"`
 		Flags             byte
 		Counter           uint32
+		Extensions        []byte `ssh:"rest"`
 		MessageDigest     []byte `ssh:"rest"`
 	}{
-		appDigest,
+		appDigest[:],
 		skf.Flags,
 		skf.Counter,
-		dataDigest,
+		extensions,
+		dataDigest[:],
 	}
 
 	original := Marshal(blob)
 
-	h.Reset()
+	h := hash.New()
 	h.Write(original)
 	digest := h.Sum(nil)
 
@@ -1591,7 +1650,7 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 			},
 			D: key.D,
 		}, nil
-	case KeyAlgoMLDSA44Ed25519:
+	case KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		return parseOpenSSHCompositePrivateKey(pk1.Keytype, pk1.Rest)
 	default:
 		return nil, errors.New("ssh: unhandled key type")

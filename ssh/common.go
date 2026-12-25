@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	_ "crypto/sha1"
 	_ "crypto/sha256"
@@ -37,6 +38,8 @@ const (
 	CipherAES192CTR            = "aes192-ctr"
 	CipherAES256CTR            = "aes256-ctr"
 	InsecureCipherAES128CBC    = "aes128-cbc"
+	InsecureCipherAES192CBC    = "aes192-cbc"
+	InsecureCipherAES256CBC    = "aes256-cbc"
 	InsecureCipherTripleDESCBC = "3des-cbc"
 	InsecureCipherRC4          = "arcfour"
 	InsecureCipherRC4128       = "arcfour128"
@@ -52,6 +55,7 @@ const (
 	InsecureKeyExchangeDH14SHA1  = "diffie-hellman-group14-sha1"
 	KeyExchangeDH14SHA256        = "diffie-hellman-group14-sha256"
 	KeyExchangeDH16SHA512        = "diffie-hellman-group16-sha512"
+	KeyExchangeDH18SHA512        = "diffie-hellman-group18-sha512"
 	KeyExchangeECDHP256          = "ecdh-sha2-nistp256"
 	KeyExchangeECDHP384          = "ecdh-sha2-nistp384"
 	KeyExchangeECDHP521          = "ecdh-sha2-nistp521"
@@ -60,6 +64,12 @@ const (
 	KeyExchangeDHGEXSHA256       = "diffie-hellman-group-exchange-sha256"
 	// KeyExchangeMLKEM768X25519 is supported from Go 1.24.
 	KeyExchangeMLKEM768X25519 = "mlkem768x25519-sha256"
+	// KeyExchangeMLKEM768P256 is ML-KEM with NIST P-256.
+	KeyExchangeMLKEM768P256 = "mlkem768nistp256-sha256"
+	// KeyExchangeSNTRUP761X25519 is Streamlined NTRU Prime with curve25519.
+	KeyExchangeSNTRUP761X25519 = "sntrup761x25519-sha512"
+	// KeyExchangeSNTRUP761X25519OpenSSH is the name older versions of OpenSSH have for it.
+	KeyExchangeSNTRUP761X25519OpenSSH = "sntrup761x25519-sha512@openssh.com"
 
 	// An alias for KeyExchangeCurve25519SHA256. This kex ID will be added if
 	// KeyExchangeCurve25519SHA256 is requested for backward compatibility with
@@ -72,12 +82,31 @@ const (
 // [Algorithms.MACs] returned by [SupportedAlgorithms] or
 // [InsecureAlgorithms].
 const (
-	HMACSHA256ETM      = "hmac-sha2-256-etm@openssh.com"
-	HMACSHA512ETM      = "hmac-sha2-512-etm@openssh.com"
-	HMACSHA256         = "hmac-sha2-256"
-	HMACSHA512         = "hmac-sha2-512"
-	HMACSHA1           = "hmac-sha1"
-	InsecureHMACSHA196 = "hmac-sha1-96"
+	HMACSHA256ETM         = "hmac-sha2-256-etm@openssh.com"
+	HMACSHA512ETM         = "hmac-sha2-512-etm@openssh.com"
+	HMACSHA256            = "hmac-sha2-256"
+	HMACSHA512            = "hmac-sha2-512"
+	HMACSHA1              = "hmac-sha1"
+	HMACSHA1ETM           = "hmac-sha1-etm@openssh.com"
+	UMAC64ETM             = "umac-64-etm@openssh.com"
+	UMAC128ETM            = "umac-128-etm@openssh.com"
+	UMAC64                = "umac-64@openssh.com"
+	UMAC128               = "umac-128@openssh.com"
+	InsecureHMACSHA196    = "hmac-sha1-96"
+	InsecureHMACSHA196ETM = "hmac-sha1-96-etm@openssh.com"
+	InsecureHMACMD5       = "hmac-md5"
+	InsecureHMACMD5ETM    = "hmac-md5-etm@openssh.com"
+	InsecureHMACMD596     = "hmac-md5-96"
+	InsecureHMACMD596ETM  = "hmac-md5-96-etm@openssh.com"
+)
+
+// The compressions implemented by this library, to use in [Config.Compressions].
+const (
+	CompressionNone = compressionNone
+	// CompressionZlibOpenSSH starts once the user is authenticated.
+	CompressionZlibOpenSSH = "zlib@openssh.com"
+	// InsecureCompressionZlib starts before the user is authenticated.
+	InsecureCompressionZlib = "zlib"
 )
 
 var (
@@ -85,12 +114,16 @@ var (
 	// package in preference order, excluding those with security issues.
 	supportedKexAlgos = []string{
 		KeyExchangeMLKEM768X25519,
+		KeyExchangeMLKEM768P256,
+		KeyExchangeSNTRUP761X25519,
+		KeyExchangeSNTRUP761X25519OpenSSH,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
 		KeyExchangeDH16SHA512,
 		KeyExchangeCurve25519,
 		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
+		KeyExchangeDH18SHA512,
 		KeyExchangeDHGEXSHA256,
 	}
 	// defaultKexAlgos specifies the default preference for key-exchange
@@ -129,6 +162,8 @@ var (
 	// package and which have security issues.
 	insecureCiphers = []string{
 		InsecureCipherAES128CBC,
+		InsecureCipherAES192CBC,
+		InsecureCipherAES256CBC,
 		InsecureCipherTripleDESCBC,
 		InsecureCipherRC4256,
 		InsecureCipherRC4128,
@@ -142,6 +177,11 @@ var (
 		HMACSHA256,
 		HMACSHA512,
 		HMACSHA1,
+		HMACSHA1ETM,
+		UMAC64ETM,
+		UMAC128ETM,
+		UMAC64,
+		UMAC128,
 	}
 	// defaultMACs specifies the default preference for MAC algorithms in
 	// preference order.
@@ -157,6 +197,11 @@ var (
 	// package and which have security issues.
 	insecureMACs = []string{
 		InsecureHMACSHA196,
+		InsecureHMACSHA196ETM,
+		InsecureHMACMD5,
+		InsecureHMACMD5ETM,
+		InsecureHMACMD596,
+		InsecureHMACMD596ETM,
 	}
 	// supportedHostKeyAlgos specifies the supported host-key algorithms (i.e.
 	// methods of authenticating servers) implemented by this package in
@@ -248,6 +293,7 @@ type Algorithms struct {
 	KeyExchanges   []string
 	Ciphers        []string
 	MACs           []string
+	Compressions   []string
 	HostKeys       []string
 	PublicKeyAuths []string
 }
@@ -255,6 +301,12 @@ type Algorithms struct {
 // withMLDSAHostKeyAlgos returns algos with the ML-DSA certificate algorithms
 // after the other certificate algorithms, and the ML-DSA key algorithms last.
 func withMLDSAHostKeyAlgos(algos []string) []string {
+	return withHostKeyAlgos(algos, mldsaCertAlgos, mldsaKeyAlgos)
+}
+
+// withHostKeyAlgos returns algos with certAlgos after the other certificate
+// algorithms, and keyAlgos last.
+func withHostKeyAlgos(algos, certAlgos, keyAlgos []string) []string {
 	i := slices.IndexFunc(algos, func(algo string) bool {
 		_, isCert := certKeyAlgoNames[algo]
 		return !isCert
@@ -262,10 +314,15 @@ func withMLDSAHostKeyAlgos(algos []string) []string {
 	if i < 0 {
 		i = len(algos)
 	}
-	return slices.Concat(algos[:i], mldsaCertAlgos, algos[i:], mldsaKeyAlgos)
+	return slices.Concat(algos[:i], certAlgos, algos[i:], keyAlgos)
 }
 
 func init() {
+	// These are supported, but are not in the defaults.
+	supportedHostKeyAlgos = withHostKeyAlgos(supportedHostKeyAlgos, extraMLDSACertAlgos, extraMLDSAKeyAlgos)
+	supportedPubKeyAuthAlgos = slices.Concat(supportedPubKeyAuthAlgos, extraMLDSAKeyAlgos,
+		[]string{KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA256, KeyAlgoWebAuthnSKECDSA384})
+
 	supportedHostKeyAlgos = withMLDSAHostKeyAlgos(supportedHostKeyAlgos)
 	defaultHostKeyAlgos = withMLDSAHostKeyAlgos(defaultHostKeyAlgos)
 	supportedPubKeyAuthAlgos = slices.Concat(supportedPubKeyAuthAlgos, mldsaKeyAlgos)
@@ -285,16 +342,16 @@ func init() {
 
 func hashFunc(format string) (crypto.Hash, error) {
 	switch format {
-	case KeyAlgoRSASHA256, KeyAlgoECDSA256, KeyAlgoSKED25519, KeyAlgoSKECDSA256:
+	case KeyAlgoRSASHA256, KeyAlgoECDSA256, KeyAlgoSKED25519, KeyAlgoSKECDSA256, KeyAlgoWebAuthnSKECDSA256:
 		return crypto.SHA256, nil
-	case KeyAlgoECDSA384:
+	case KeyAlgoECDSA384, KeyAlgoSKECDSA384, KeyAlgoWebAuthnSKECDSA384:
 		return crypto.SHA384, nil
 	case KeyAlgoRSASHA512, KeyAlgoECDSA521:
 		return crypto.SHA512, nil
 	case KeyAlgoED25519:
 		// KeyAlgoED25519 doesn't pre-hash.
 		return 0, nil
-	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519:
+	case KeyAlgoMLDSA44, KeyAlgoMLDSA65, KeyAlgoMLDSA87, KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		// These algorithms sign the message directly. This case is not build
 		// tagged, availability is decided by mldsaKeyAlgos.
 		return 0, nil
@@ -315,6 +372,7 @@ func SupportedAlgorithms() Algorithms {
 	return Algorithms{
 		Ciphers:        slices.Clone(supportedCiphers),
 		MACs:           slices.Clone(supportedMACs),
+		Compressions:   slices.Clone(supportedCompressions),
 		KeyExchanges:   slices.Clone(supportedKexAlgos),
 		HostKeys:       slices.Clone(supportedHostKeyAlgos),
 		PublicKeyAuths: slices.Clone(supportedPubKeyAuthAlgos),
@@ -328,12 +386,20 @@ func InsecureAlgorithms() Algorithms {
 		KeyExchanges:   slices.Clone(insecureKexAlgos),
 		Ciphers:        slices.Clone(insecureCiphers),
 		MACs:           slices.Clone(insecureMACs),
+		Compressions:   slices.Clone(insecureCompressions),
 		HostKeys:       slices.Clone(insecureHostKeyAlgos),
 		PublicKeyAuths: slices.Clone(insecurePubKeyAuthAlgos),
 	}
 }
 
-var supportedCompressions = []string{compressionNone}
+var (
+	// supportedCompressions specifies the compression algorithms implemented by this package.
+	supportedCompressions = []string{CompressionNone, CompressionZlibOpenSSH}
+	// defaultCompressions specifies the default preference for compression algorithms.
+	defaultCompressions = []string{CompressionNone}
+	// insecureCompressions specifies the compression algorithms implemented by this package and which have security issues.
+	insecureCompressions = []string{InsecureCompressionZlib}
+)
 
 // algorithmsForKeyFormat returns the supported signature algorithms for a given
 // public key format (PublicKey.Type), in order of preference. See RFC 8332,
@@ -358,6 +424,14 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		return KeyAlgoRSA
 	case CertAlgoRSAv01, CertAlgoRSASHA256v01, CertAlgoRSASHA512v01:
 		return CertAlgoRSAv01
+	case KeyAlgoWebAuthnSKECDSA256:
+		return KeyAlgoSKECDSA256
+	case KeyAlgoWebAuthnSKECDSA384:
+		return KeyAlgoSKECDSA384
+	case CertAlgoWebAuthnSKECDSA256v01:
+		return CertAlgoSKECDSA256v01
+	case CertAlgoWebAuthnSKECDSA384v01:
+		return CertAlgoSKECDSA384v01
 	case KeyAlgoED25519,
 		KeyAlgoSKED25519,
 		KeyAlgoSKECDSA256,
@@ -369,7 +443,9 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		CertAlgoECDSA521v01,
 		CertAlgoSKECDSA256v01,
 		CertAlgoED25519v01,
-		CertAlgoSKED25519v01:
+		CertAlgoSKED25519v01,
+		KeyAlgoSKECDSA384,
+		CertAlgoSKECDSA384v01:
 		return sigAlgo
 	case KeyAlgoMLDSA44,
 		KeyAlgoMLDSA65,
@@ -378,8 +454,10 @@ func keyFormatForAlgorithm(sigAlgo string) string {
 		CertAlgoMLDSA65v01Go,
 		CertAlgoMLDSA87v01Go,
 		KeyAlgoMLDSA44Ed25519,
-		CertAlgoMLDSA44Ed25519:
-		if slices.Contains(mldsaKeyAlgos, sigAlgo) || slices.Contains(mldsaCertAlgos, sigAlgo) {
+		CertAlgoMLDSA44Ed25519,
+		KeyAlgoMLDSA87P384,
+		CertAlgoMLDSA87P384:
+		if slices.Contains(slices.Concat(mldsaKeyAlgos, mldsaCertAlgos, extraMLDSAKeyAlgos, extraMLDSACertAlgos), sigAlgo) {
 			return sigAlgo
 		}
 		return ""
@@ -401,6 +479,17 @@ func isRSACert(algo string) bool {
 		return false
 	}
 	return isRSA(algo)
+}
+
+// isSKECDSAFormat reports whether both names are of one kind of ECDSA security
+// key. WebAuthn is only another format of the signature, not another algorithm.
+func isSKECDSAFormat(algo, sigFormat string) bool {
+	switch format := keyFormatForAlgorithm(sigFormat); format {
+	case KeyAlgoSKECDSA256, KeyAlgoSKECDSA384:
+		return format == keyFormatForAlgorithm(algo)
+	default:
+		return false
+	}
 }
 
 // unexpectedMessageError results when the SSH message that we received didn't
@@ -463,13 +552,19 @@ type DirectionAlgorithms struct {
 	compression string
 }
 
+// Compression returns the name of the negotiated compression.
+func (a DirectionAlgorithms) Compression() string {
+	return a.compression
+}
+
 // rekeyBytes returns a rekeying intervals in bytes.
 func (a *DirectionAlgorithms) rekeyBytes() int64 {
 	// According to RFC 4344 block ciphers should rekey after
 	// 2^(BLOCKSIZE/4) blocks. For all AES flavors BLOCKSIZE is
 	// 128.
 	switch a.Cipher {
-	case CipherAES128CTR, CipherAES192CTR, CipherAES256CTR, CipherAES128GCM, CipherAES256GCM, InsecureCipherAES128CBC:
+	case CipherAES128CTR, CipherAES192CTR, CipherAES256CTR, CipherAES128GCM, CipherAES256GCM, InsecureCipherAES128CBC,
+		InsecureCipherAES192CBC, InsecureCipherAES256CBC:
 		return 16 * (1 << 32)
 
 	}
@@ -556,6 +651,9 @@ type Config struct {
 	// unspecified, a size suitable for the chosen cipher is used.
 	RekeyThreshold uint64
 
+	// RekeyInterval is the time after which a new key is negotiated. Keys that carried no packet stay.
+	RekeyInterval time.Duration
+
 	// The allowed key exchanges algorithms. If unspecified then a default set
 	// of algorithms is used. Unsupported values are silently ignored.
 	KeyExchanges []string
@@ -567,6 +665,12 @@ type Config struct {
 	// The allowed MAC algorithms. If unspecified then a sensible default is
 	// used. Unsupported values are silently ignored.
 	MACs []string
+
+	// The allowed compression algorithms. If unspecified then none is used. Unsupported values are silently ignored.
+	Compressions []string
+
+	// OpenSSHCompat bears with what OpenSSH bears with: old servers, long lines before a version, unknown messages.
+	OpenSSHCompat bool
 }
 
 // SetDefaults sets sensible values for unset fields in config. This is
@@ -614,6 +718,17 @@ func (c *Config) SetDefaults() {
 		}
 	}
 	c.MACs = macs
+
+	if len(c.Compressions) == 0 {
+		c.Compressions = defaultCompressions
+	}
+	var compressions []string
+	for _, name := range c.Compressions {
+		if slices.Contains(supportedCompressions, name) || slices.Contains(insecureCompressions, name) {
+			compressions = append(compressions, name)
+		}
+	}
+	c.Compressions = compressions
 
 	if c.RekeyThreshold == 0 {
 		// cipher specific default

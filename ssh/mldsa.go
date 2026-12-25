@@ -34,6 +34,13 @@ var mldsaCertAlgos = []string{
 	CertAlgoMLDSA44Ed25519,
 }
 
+// extraMLDSAKeyAlgos and extraMLDSACertAlgos are supported, but are not in the
+// defaults.
+var (
+	extraMLDSAKeyAlgos  = []string{KeyAlgoMLDSA87P384}
+	extraMLDSACertAlgos = []string{CertAlgoMLDSA87P384}
+)
+
 var errNotMLDSAKey = errors.New("ssh: not an ML-DSA key")
 
 // mldsaParameters returns the ML-DSA parameter set for the given public key
@@ -255,6 +262,8 @@ type compositeParams struct {
 	algo  string
 	label string
 	mldsa mldsa.Parameters
+
+	component *compositeComponent
 }
 
 var compositeAlgos = map[string]*compositeParams{
@@ -262,6 +271,15 @@ var compositeAlgos = map[string]*compositeParams{
 		algo:  KeyAlgoMLDSA44Ed25519,
 		label: "COMPSIG-MLDSA44-Ed25519-SHA512",
 		mldsa: mldsa.MLDSA44(),
+
+		component: ed25519Component,
+	},
+	KeyAlgoMLDSA87P384: {
+		algo:  KeyAlgoMLDSA87P384,
+		label: "COMPSIG-MLDSA87-ECDSA-P384-SHA512",
+		mldsa: mldsa.MLDSA87(),
+
+		component: p384Component,
 	},
 }
 
@@ -274,15 +292,15 @@ func compositeParamsForAlgo(algo string) (*compositeParams, error) {
 }
 
 func (p *compositeParams) privateKeySize() int {
-	return mldsa.PrivateKeySize + ed25519.SeedSize
+	return mldsa.PrivateKeySize + p.component.privateKeySize
 }
 
 func (p *compositeParams) publicKeySize() int {
-	return p.mldsa.PublicKeySize() + ed25519.PublicKeySize
+	return p.mldsa.PublicKeySize() + p.component.publicKeySize
 }
 
 func (p *compositeParams) signatureSize() int {
-	return p.mldsa.SignatureSize() + ed25519.SignatureSize
+	return p.mldsa.SignatureSize() + p.component.signatureSize
 }
 
 // message returns the message representative M' of [SSH-COMPOSITE-SIGS],
@@ -306,9 +324,9 @@ func (p *compositeParams) message(message, ctx []byte) ([]byte, error) {
 //
 // A CompositePrivateKey is safe for concurrent use.
 type CompositePrivateKey struct {
-	params  *compositeParams
-	mldsa   *mldsa.PrivateKey
-	ed25519 ed25519.PrivateKey
+	params    *compositeParams
+	mldsa     *mldsa.PrivateKey
+	component componentPrivateKey
 }
 
 // CompositePublicKey is a public key of a composite algorithm of
@@ -316,14 +334,14 @@ type CompositePrivateKey struct {
 //
 // A CompositePublicKey is safe for concurrent use.
 type CompositePublicKey struct {
-	params  *compositeParams
-	mldsa   *mldsa.PublicKey
-	ed25519 ed25519.PublicKey
+	params    *compositeParams
+	mldsa     *mldsa.PublicKey
+	component componentPublicKey
 }
 
 // GenerateCompositeKey generates a new private key for the composite
-// algorithm algo, drawing random bytes from a secure source. The only
-// supported algorithm is [KeyAlgoMLDSA44Ed25519].
+// algorithm algo, drawing random bytes from a secure source. The supported
+// algorithms are [KeyAlgoMLDSA44Ed25519] and [KeyAlgoMLDSA87P384].
 //
 // It returns an error wrapping [errors.ErrUnsupported] if algo is not a
 // supported composite algorithm, before Go 1.27, or when using the FIPS 140-3
@@ -337,17 +355,19 @@ func GenerateCompositeKey(algo string) (*CompositePrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, ek, err := ed25519.GenerateKey(nil)
+	ck, err := p.component.generate()
 	if err != nil {
 		return nil, err
 	}
-	return &CompositePrivateKey{params: p, mldsa: mk, ed25519: ek}, nil
+	return &CompositePrivateKey{params: p, mldsa: mk, component: ck}, nil
 }
 
 // NewCompositePrivateKey decodes a private key of the composite algorithm
 // algo from its composite raw private key, defined in [SSH-COMPOSITE-SIGS],
 // Section 4.1. For [KeyAlgoMLDSA44Ed25519], that is the 32-byte ML-DSA-44
-// seed followed by the 32-byte Ed25519 seed. The component private keys must
+// seed followed by the 32-byte Ed25519 seed. For [KeyAlgoMLDSA87P384], that is
+// the 32-byte ML-DSA-87 seed followed by the ECDSA scalar as an mpint of RFC
+// 4251, Section 5. The component private keys must
 // not be reused in a standalone key or in another composite key.
 //
 // It returns an error wrapping [errors.ErrUnsupported] if algo is not a
@@ -358,15 +378,18 @@ func NewCompositePrivateKey(algo string, key []byte) (*CompositePrivateKey, erro
 	if err != nil {
 		return nil, err
 	}
-	if len(key) != p.privateKeySize() {
+	if len(key) < mldsa.PrivateKeySize || len(key) > p.privateKeySize() {
 		return nil, fmt.Errorf("ssh: invalid %s private key size %d", algo, len(key))
 	}
 	mk, err := mldsa.NewPrivateKey(p.mldsa, key[:mldsa.PrivateKeySize])
 	if err != nil {
 		return nil, err
 	}
-	ek := ed25519.NewKeyFromSeed(key[mldsa.PrivateKeySize:])
-	return &CompositePrivateKey{params: p, mldsa: mk, ed25519: ek}, nil
+	ck, err := p.component.parsePrivateKey(key[mldsa.PrivateKeySize:])
+	if err != nil {
+		return nil, fmt.Errorf("ssh: invalid %s private key: %w", algo, err)
+	}
+	return &CompositePrivateKey{params: p, mldsa: mk, component: ck}, nil
 }
 
 // Algorithm returns the public key algorithm of k, such as
@@ -386,7 +409,7 @@ func (k *CompositePrivateKey) Bytes() []byte {
 	}
 	b := make([]byte, 0, k.params.privateKeySize())
 	b = append(b, k.mldsa.Bytes()...)
-	return append(b, k.ed25519.Seed()...)
+	return append(b, k.component.bytes()...)
 }
 
 // Public returns the corresponding [*CompositePublicKey].
@@ -399,9 +422,9 @@ func (k *CompositePrivateKey) publicKey() *CompositePublicKey {
 		return &CompositePublicKey{}
 	}
 	return &CompositePublicKey{
-		params:  k.params,
-		mldsa:   k.mldsa.PublicKey(),
-		ed25519: k.ed25519.Public().(ed25519.PublicKey),
+		params:    k.params,
+		mldsa:     k.mldsa.PublicKey(),
+		component: k.component.public(),
 	}
 }
 
@@ -411,13 +434,15 @@ func (k *CompositePrivateKey) Equal(x crypto.PrivateKey) bool {
 	if !ok || xk == nil || k.mldsa == nil {
 		return false
 	}
-	return k.mldsa.Equal(xk.mldsa) && k.ed25519.Equal(xk.ed25519)
+	return k.mldsa.Equal(xk.mldsa) && equalComponents(k.component, xk.component)
 }
 
 // Sign returns the composite signature of message with an empty context,
 // defined in [SSH-COMPOSITE-SIGS], Section 4.2.2, not encoded in the SSH
 // signature format. For [KeyAlgoMLDSA44Ed25519], that is the 2420-byte
-// ML-DSA-44 signature followed by the 64-byte Ed25519 signature. The message
+// ML-DSA-44 signature followed by the 64-byte Ed25519 signature. For
+// [KeyAlgoMLDSA87P384], the two numbers of the ECDSA signature follow as mpints
+// of RFC 4251, Section 5. The message
 // is signed directly and must not be pre-hashed: opts.HashFunc must return
 // zero. rand is ignored.
 func (k *CompositePrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
@@ -451,7 +476,11 @@ func (k *CompositePrivateKey) sign(message, ctx []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(sig, ed25519.Sign(k.ed25519, m)...), nil
+	other, err := k.component.sign(m)
+	if err != nil {
+		return nil, err
+	}
+	return append(sig, other...), nil
 }
 
 // newCompositePublicKey decodes a public key of the composite algorithm algo
@@ -461,7 +490,7 @@ func newCompositePublicKey(algo string, encoding []byte) (*CompositePublicKey, e
 	if err != nil {
 		return nil, err
 	}
-	if len(encoding) != p.publicKeySize() {
+	if len(encoding) < p.mldsa.PublicKeySize() || len(encoding) > p.publicKeySize() {
 		return nil, fmt.Errorf("ssh: invalid %s public key size %d", algo, len(encoding))
 	}
 	n := p.mldsa.PublicKeySize()
@@ -469,8 +498,11 @@ func newCompositePublicKey(algo string, encoding []byte) (*CompositePublicKey, e
 	if err != nil {
 		return nil, err
 	}
-	ek := bytes.Clone(encoding[n:])
-	return &CompositePublicKey{params: p, mldsa: mk, ed25519: ek}, nil
+	ck, err := p.component.parsePublicKey(encoding[n:])
+	if err != nil {
+		return nil, fmt.Errorf("ssh: invalid %s public key: %w", algo, err)
+	}
+	return &CompositePublicKey{params: p, mldsa: mk, component: ck}, nil
 }
 
 // Algorithm returns the public key algorithm of k, such as
@@ -485,7 +517,7 @@ func (k *CompositePublicKey) Algorithm() string {
 func (k *CompositePublicKey) bytes() []byte {
 	b := make([]byte, 0, k.params.publicKeySize())
 	b = append(b, k.mldsa.Bytes()...)
-	return append(b, k.ed25519...)
+	return append(b, k.component.bytes()...)
 }
 
 // Equal reports whether k and x are the same key.
@@ -494,11 +526,11 @@ func (k *CompositePublicKey) Equal(x crypto.PublicKey) bool {
 	if !ok || xk == nil || k.mldsa == nil {
 		return false
 	}
-	return k.mldsa.Equal(xk.mldsa) && k.ed25519.Equal(xk.ed25519)
+	return k.mldsa.Equal(xk.mldsa) && bytes.Equal(k.component.bytes(), xk.component.bytes())
 }
 
 func (k *CompositePublicKey) verify(message, ctx, sig []byte) error {
-	if len(sig) != k.params.signatureSize() {
+	if len(sig) < k.params.mldsa.SignatureSize() || len(sig) > k.params.signatureSize() {
 		return errors.New("ssh: signature did not verify")
 	}
 	m, err := k.params.message(message, ctx)
@@ -507,8 +539,8 @@ func (k *CompositePublicKey) verify(message, ctx, sig []byte) error {
 	}
 	n := k.params.mldsa.SignatureSize()
 	mldsaErr := mldsa.Verify(k.mldsa, m, sig[:n], &mldsa.Options{Context: k.params.label})
-	ed25519OK := ed25519.Verify(k.ed25519, m, sig[n:])
-	if mldsaErr != nil || !ed25519OK {
+	componentOK := k.component.verify(m, sig[n:])
+	if mldsaErr != nil || !componentOK {
 		return errors.New("ssh: signature did not verify")
 	}
 	return nil

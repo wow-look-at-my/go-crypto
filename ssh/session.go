@@ -9,6 +9,7 @@ package ssh
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -144,12 +145,21 @@ type Session struct {
 	stdinPipeWriter io.WriteCloser
 
 	exitStatus chan error
+
+	// agentForwardRequest is the name of the request that the server takes.
+	agentForwardRequest string
 }
 
 // SendRequest sends an out-of-band channel request on the SSH channel
 // underlying the session.
 func (s *Session) SendRequest(name string, wantReply bool, payload []byte) (bool, error) {
 	return s.ch.SendRequest(name, wantReply, payload)
+}
+
+// AgentForwardRequest is [Client.AgentForwardRequest] for the client of the
+// session.
+func (s *Session) AgentForwardRequest() string {
+	return cmp.Or(s.agentForwardRequest, agentForwardRequestOpenSSH)
 }
 
 func (s *Session) Close() error {

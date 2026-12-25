@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -28,6 +29,9 @@ type Client struct {
 	forwards        forwardList // forwarded tcpip connections from the remote side
 	mu              sync.Mutex
 	channelHandlers map[string]chan NewChannel
+
+	timeouts ChannelTimeouts // nil for channels that can be idle forever
+	lastUse  *atomic.Int64   // the last use of any timed channel
 }
 
 // HandleChannelOpen returns a channel on which NewChannel requests
@@ -89,6 +93,10 @@ func NewClientConn(c net.Conn, addr string, config *ClientConfig) (Conn, <-chan 
 		}
 		fullConf.HostKeyAlgorithms = algos
 	}
+	if fullConf.GSSAPIKeyExchange != nil && fullConf.GSSAPIKeyExchange.Client == nil {
+		c.Close()
+		return nil, nil, nil, errors.New("ssh: GSSAPIKeyExchange has no Client")
+	}
 
 	conn := &connection{
 		sshConn: sshConn{conn: c, user: fullConf.User},
@@ -96,6 +104,10 @@ func NewClientConn(c net.Conn, addr string, config *ClientConfig) (Conn, <-chan 
 
 	if err := conn.clientHandshake(addr, &fullConf); err != nil {
 		c.Close()
+		if conn.transport != nil {
+			// A callback can still run, so nothing here waits for the end.
+			go conn.transport.Close()
+		}
 		return nil, nil, nil, fmt.Errorf("ssh: handshake failed: %w", err)
 	}
 	conn.mux = newMux(conn.transport)
@@ -136,15 +148,23 @@ func (c *connection) clientHandshake(dialAddress string, config *ClientConfig) e
 	} else {
 		c.clientVersion = []byte(packageVersion)
 	}
+	maxVersionBytes := maxVersionStringBytes
+	if config.OpenSSHCompat {
+		maxVersionBytes = compatMaxVersionBytes
+	}
 	var err error
-	c.serverVersion, err = exchangeVersions(c.sshConn.conn, c.clientVersion)
+	c.serverVersion, err = exchangeVersionLines(c.sshConn.conn, c.clientVersion, maxVersionBytes)
 	if err != nil {
 		return err
 	}
 
-	c.transport = newClientTransport(
+	transport := newClientTransport(
 		newTransport(c.sshConn.conn, config.Rand, true /* is client */),
 		c.clientVersion, c.serverVersion, config, dialAddress, c.sshConn.RemoteAddr())
+	c.transport = transport
+	if transport.gss != nil {
+		defer transport.gss.endSignIn()
+	}
 	if err := c.transport.waitSession(); err != nil {
 		return err
 	}
@@ -165,7 +185,7 @@ func verifyHostKeySignature(hostKey PublicKey, algo string, result *kexResult) e
 		return errors.New("ssh: signature parse error")
 	}
 
-	if a := underlyingAlgo(algo); sig.Format != a {
+	if a := underlyingAlgo(algo); sig.Format != a && !isSKECDSAFormat(a, sig.Format) {
 		return fmt.Errorf("ssh: invalid signature algorithm %q, expected %q", sig.Format, a)
 	}
 
@@ -179,7 +199,34 @@ func (c *Client) NewSession() (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSession(ch, in)
+	session, err := newSession(ch, in)
+	if err != nil {
+		return nil, err
+	}
+	session.agentForwardRequest = c.AgentForwardRequest()
+	return session, nil
+}
+
+// Ping sends data that the server sends back. The error is ErrNoPing for a server that announced no ping@openssh.com.
+func (c *Client) Ping(data []byte) error {
+	conn, ok := c.Conn.(*connection)
+	if !ok || string(conn.extensions[extPing]) != "0" {
+		return ErrNoPing
+	}
+	return conn.mux.sendMessage(pingMsg{string(data)})
+}
+
+const agentForwardRequestOpenSSH = "auth-agent-req@openssh.com"
+
+// AgentForwardRequest returns the name of the channel request that asks the
+// server to forward the agent. With OpenSSHCompat, that is the name of RFC 9987
+// for a server that announced it.
+func (c *Client) AgentForwardRequest() string {
+	conn, ok := c.Conn.(*connection)
+	if ok && conn.openSSHCompat() && string(conn.extensions[extAgentForward]) == "0" {
+		return "agent-req"
+	}
+	return agentForwardRequestOpenSSH
 }
 
 func (c *Client) handleGlobalRequests(incoming <-chan *Request) {
@@ -195,9 +242,13 @@ func (c *Client) handleChannelOpens(in <-chan NewChannel) {
 	for ch := range in {
 		c.mu.Lock()
 		handler := c.channelHandlers[ch.ChannelType()]
+		timed := c.timeouts != nil
 		c.mu.Unlock()
 
 		if handler != nil {
+			if timed {
+				ch = &timedNewChannel{ch, c}
+			}
 			handler <- ch
 		} else {
 			ch.Reject(UnknownChannelType, fmt.Sprintf("unknown channel type: %v", ch.ChannelType()))
@@ -247,6 +298,21 @@ type HostKeyCallback func(hostname string, remote net.Addr, key PublicKey) error
 // BannerCallback is the function type used for treat the banner sent by
 // the server. A BannerCallback receives the message sent by the remote server.
 type BannerCallback func(message string) error
+
+// PasswordChangeCallback is the function type used to change a password.
+type PasswordChangeCallback func(prompt, language string) (old, new string, err error)
+
+// HostBound says which kind of public key signature a client makes.
+type HostBound int
+
+const (
+	// HostBoundNever makes plain signatures only.
+	HostBoundNever HostBound = iota
+	// HostBoundAuto makes host-bound signatures for a server that takes them.
+	HostBoundAuto
+	// HostBoundAlways makes host-bound signatures only.
+	HostBoundAlways
+)
 
 // ClientAuthContext contains information about the current state of the
 // authentication process, passed to [ClientAuthCallback].
@@ -352,6 +418,18 @@ type ClientConfig struct {
 
 	// AuthCallback, if non-nil, is invoked before each authentication attempt.
 	AuthCallback ClientAuthCallback
+
+	// PasswordChangeCallback, if non-nil, is invoked when the server says that the password has expired.
+	PasswordChangeCallback PasswordChangeCallback
+
+	// PublicKeyBinding says whether public key signatures name the host key.
+	PublicKeyBinding HostBound
+
+	// GSSAPIKeyExchange, if non-nil, puts the GSSAPI key exchanges before all others.
+	GSSAPIKeyExchange *GSSAPIKeyExchange
+
+	// AuthWaitCallback, if non-nil, is invoked with true when the authentication starts to wait for the server, and with false when it no longer does.
+	AuthWaitCallback func(waiting bool)
 }
 
 // InsecureIgnoreHostKey returns a function that can be used for

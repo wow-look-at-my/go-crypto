@@ -17,7 +17,7 @@ import (
 // ForwardToAgent or ForwardToRemote should be called to route
 // the authentication requests.
 func RequestAgentForwarding(session *ssh.Session) error {
-	ok, err := session.SendRequest("auth-agent-req@openssh.com", true, nil)
+	ok, err := session.SendRequest(session.AgentForwardRequest(), true, nil)
 	if err != nil {
 		return err
 	}
@@ -29,55 +29,53 @@ func RequestAgentForwarding(session *ssh.Session) error {
 
 // ForwardToAgent routes authentication requests to the given keyring.
 func ForwardToAgent(client *ssh.Client, keyring Agent) error {
-	channels := client.HandleChannelOpen(channelType)
-	if channels == nil {
-		return errors.New("agent: already have handler for " + channelType)
-	}
-
-	go func() {
-		for ch := range channels {
-			channel, reqs, err := ch.Accept()
-			if err != nil {
-				continue
-			}
-			go ssh.DiscardRequests(reqs)
-			go io.Copy(io.Discard, channel.Stderr())
-			go func() {
-				ServeAgent(keyring, channel)
-				channel.Close()
-			}()
-		}
-	}()
-	return nil
+	return handleChannels(client, func(channel ssh.Channel) {
+		ServeAgent(keyring, channel)
+		channel.Close()
+	})
 }
 
-const channelType = "auth-agent@openssh.com"
+const (
+	channelType = "auth-agent@openssh.com"
+	// channelTypeRFC is the type that RFC 9987 defines.
+	channelTypeRFC = "agent-connect"
+)
+
+// handleChannels calls serve for each channel that a server opens to the agent.
+func handleChannels(client *ssh.Client, serve func(ssh.Channel)) error {
+	for _, name := range []string{channelType, channelTypeRFC} {
+		channels := client.HandleChannelOpen(name)
+		if channels == nil {
+			return errors.New("agent: already have handler for " + name)
+		}
+
+		go func() {
+			for ch := range channels {
+				channel, reqs, err := ch.Accept()
+				if err != nil {
+					continue
+				}
+				go ssh.DiscardRequests(reqs)
+				go io.Copy(io.Discard, channel.Stderr())
+				go serve(channel)
+			}
+		}()
+	}
+	return nil
+}
 
 // ForwardToRemote routes authentication requests to the ssh-agent
 // process serving on the given unix socket.
 func ForwardToRemote(client *ssh.Client, addr string) error {
-	channels := client.HandleChannelOpen(channelType)
-	if channels == nil {
-		return errors.New("agent: already have handler for " + channelType)
-	}
 	conn, err := net.Dial("unix", addr)
 	if err != nil {
 		return err
 	}
 	conn.Close()
 
-	go func() {
-		for ch := range channels {
-			channel, reqs, err := ch.Accept()
-			if err != nil {
-				continue
-			}
-			go ssh.DiscardRequests(reqs)
-			go io.Copy(io.Discard, channel.Stderr())
-			go forwardUnixSocket(channel, addr)
-		}
-	}()
-	return nil
+	return handleChannels(client, func(channel ssh.Channel) {
+		forwardUnixSocket(channel, addr)
+	})
 }
 
 func forwardUnixSocket(channel ssh.Channel, addr string) {

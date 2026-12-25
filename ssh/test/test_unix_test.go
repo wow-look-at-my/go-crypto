@@ -58,6 +58,9 @@ func (s *server) TryDial(config *ssh.ClientConfig) (*ssh.Client, error) {
 func (s *server) TryDialWithAddr(config *ssh.ClientConfig, addr string) (client *ssh.Client, err error) {
 	sshd, err := exec.LookPath("sshd")
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			s.t.Fatalf("a CI run needs sshd: %v", err)
+		}
 		s.t.Skipf("skipping test: %v", err)
 	}
 
@@ -87,7 +90,7 @@ func (s *server) TryDialWithAddr(config *ssh.ClientConfig, addr string) (client 
 	cmd := testenv.Command(s.t, sshd, "-f", s.configfile, "-i", "-e")
 	cmd.Stdin = f
 	cmd.Stdout = f
-	cmd.Stderr = new(bytes.Buffer)
+	cmd.Stderr = &s.log
 
 	if s.sshdTestPwSo != "" {
 		if s.testUser == "" {
@@ -115,7 +118,7 @@ func (s *server) TryDialWithAddr(config *ssh.ClientConfig, addr string) (client 
 		cmd.Wait()
 		if s.t.Failed() || testing.Verbose() {
 			// log any output from sshd process
-			s.t.Logf("sshd:\n%s", cmd.Stderr)
+			s.t.Logf("sshd:\n%s", s.log.String())
 		}
 	})
 
