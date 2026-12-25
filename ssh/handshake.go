@@ -107,9 +107,6 @@ type handshakeTransport struct {
 	startKex    chan *pendingKex
 	kexLoopDone chan struct{} // closed (with writeError non-nil) when kexLoop exits
 
-	// gss is nil when GSSAPI key exchange is off.
-	gss *gssState
-
 	// data for host key checking
 	hostKeyCallback HostKeyCallback
 	dialAddress     string
@@ -178,9 +175,6 @@ func newClientTransport(conn keyingTransport, clientVersion, serverVersion []byt
 	t.remoteAddr = addr
 	t.hostKeyCallback = config.HostKeyCallback
 	t.bannerCallback = config.BannerCallback
-	if config.GSSAPIKeyExchange != nil {
-		t.gss = &gssState{config: config.GSSAPIKeyExchange}
-	}
 	if len(config.HostKeyAlgorithms) > 0 {
 		t.hostKeyAlgorithms = config.HostKeyAlgorithms
 	} else {
@@ -601,10 +595,7 @@ func (t *handshakeTransport) sendKexInit() error {
 		}
 	} else {
 		msg.ServerHostKeyAlgos = t.hostKeyAlgorithms
-		msg.KexAlgos = slices.Concat(t.gss.names(), t.compatKeyExchanges())
-		if len(t.gss.names()) > 0 {
-			msg.ServerHostKeyAlgos = append(slices.Clone(t.hostKeyAlgorithms), hostKeyNull)
-		}
+		msg.KexAlgos = slices.Clone(t.compatKeyExchanges())
 
 		// As a client we opt in to receiving SSH_MSG_EXT_INFO so we know what
 		// algorithms the server supports for public key authentication. See RFC
@@ -761,14 +752,6 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 	if err != nil {
 		return err
 	}
-	if algs.HostKey == hostKeyNull && !isGSSKeyExchange(algs.KeyExchange) {
-		// Only GSSAPI can prove a server with no host key.
-		return &AlgorithmNegotiationError{
-			What:                "host key",
-			SupportedAlgorithms: clientInit.ServerHostKeyAlgos,
-			RequestedAlgorithms: serverInit.ServerHostKeyAlgos,
-		}
-	}
 
 	if t.sessionID == nil && ((isClient && slices.Contains(serverInit.KexAlgos, kexStrictServer)) || (!isClient && slices.Contains(clientInit.KexAlgos, kexStrictClient))) {
 		t.strictMode = true
@@ -796,9 +779,6 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 	}
 
 	kex, ok := kexAlgoMap[algs.KeyExchange]
-	if !ok {
-		kex, ok = t.gss.method(algs.KeyExchange, t.compatGroupBits(algs))
-	}
 	if !ok {
 		return fmt.Errorf("ssh: unexpected key exchange algorithm %v", algs.KeyExchange)
 	}

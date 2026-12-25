@@ -628,18 +628,15 @@ const (
 	dhGroupExchangeMaximumBits   = 8192
 )
 
-// requestGroup asks the server for a group and checks the answer. The GSSAPI
-// group exchange has other message types.
-func (gex *dhGEXSHA) requestGroup(c packetConn, requestType, groupType byte) (*kexDHGexRequestMsg, *kexDHGexGroupMsg, error) {
+// requestGroup asks the server for a group and checks the answer.
+func (gex *dhGEXSHA) requestGroup(c packetConn) (*kexDHGexRequestMsg, *kexDHGexGroupMsg, error) {
 	// Send GexRequest
 	kexDHGexRequest := kexDHGexRequestMsg{
 		MinBits:       dhGroupExchangeMinimumBits,
 		PreferredBits: cmp.Or(gex.preferredBits, dhGroupExchangePreferredBits),
 		MaxBits:       dhGroupExchangeMaximumBits,
 	}
-	request := Marshal(&kexDHGexRequest)
-	request[0] = requestType
-	if err := c.writePacket(request); err != nil {
+	if err := c.writePacket(Marshal(&kexDHGexRequest)); err != nil {
 		return nil, nil, err
 	}
 
@@ -648,11 +645,6 @@ func (gex *dhGEXSHA) requestGroup(c packetConn, requestType, groupType byte) (*k
 	if err != nil {
 		return nil, nil, err
 	}
-	if packet[0] != groupType {
-		return nil, nil, unexpectedMessageError(groupType, packet[0])
-	}
-	packet[0] = msgKexDHGexGroup
-
 	var msg kexDHGexGroupMsg
 	if err = Unmarshal(packet, &msg); err != nil {
 		return nil, nil, err
@@ -672,7 +664,7 @@ func (gex *dhGEXSHA) requestGroup(c packetConn, requestType, groupType byte) (*k
 }
 
 func (gex *dhGEXSHA) Client(c packetConn, randSource io.Reader, magics *handshakeMagics) (*kexResult, error) {
-	kexDHGexRequest, msg, err := gex.requestGroup(c, msgKexDHGexRequest, msgKexDHGexGroup)
+	kexDHGexRequest, msg, err := gex.requestGroup(c)
 	if err != nil {
 		return nil, err
 	}

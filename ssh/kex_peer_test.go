@@ -269,17 +269,6 @@ func TestABadNumberInDiffieHellmanIsAnError(t *testing.T) {
 	group1 := kexAlgoMap[InsecureKeyExchangeDH1SHA1].(*dhGroup)
 	group14 := kexAlgoMap[KeyExchangeDH14SHA256].(*dhGroup)
 	group18 := kexAlgoMap[KeyExchangeDH18SHA512].(*dhGroup)
-	half, err := group14.newGSSShare(rand.Reader)
-	require.NoError(t, err)
-	for _, bad := range []*big.Int{
-		big.NewInt(0), big.NewInt(1), big.NewInt(-5), group14.pMinus1, group14.p, new(big.Int).Lsh(group14.p, 1),
-	} {
-		_, err := half.agree(Marshal(struct{ N *big.Int }{bad})[4:])
-		assert.ErrorContains(t, err, "out of bounds")
-	}
-	_, err = group14.newGSSShare(errorReader{})
-	assert.Error(t, err)
-
 	// A host picks a group that is too small, too large, or has a generator that gives the secret away.
 	for _, bad := range []kexDHGexGroupMsg{
 		{group1.p, big.NewInt(2)}, {new(big.Int).Lsh(group18.p, 8), big.NewInt(2)}, {new(big.Int).Neg(group14.p), big.NewInt(2)},

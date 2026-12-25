@@ -11,7 +11,7 @@ The module keeps the name `golang.org/x/crypto`. A program uses the fork with a 
 - every cipher, MAC and key exchange of OpenSSH, for clients and servers
 - the compressions `zlib@openssh.com` and `zlib` (`Config.Compressions`)
 - new keys after a time (`Config.RekeyInterval`)
-- host-based sign-in, a change of the password, host-bound signatures and the GSSAPI key exchanges (`HostbasedCallback` and the fields of `ClientConfig`)
+- host-based sign-in, a change of the password, and host-bound signatures (`HostbasedCallback` and the fields of `ClientConfig`)
 - idle limits for channels (`Client.SetChannelTimeouts`), and `Client.Ping`
 - the key types `ssh-mldsa87-p384` and `sk-ecdsa-sha2-nistp384@openssh.com`, and the signatures that a web browser makes with a security key
 - agent forwarding by the names of RFC 9987

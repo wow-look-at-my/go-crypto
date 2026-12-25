@@ -90,7 +90,7 @@ type AlgorithmsConnMetadata interface {
 type HandshakeMetadata interface {
 	AlgorithmsConnMetadata
 
-	// HostKey is the host key of the server. It is nil when GSSAPI alone proved the server.
+	// HostKey is the host key of the server.
 	HostKey() PublicKey
 
 	// HostKeySignature is the signature of the SessionID that the host key made.

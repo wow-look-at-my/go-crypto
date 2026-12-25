@@ -789,13 +789,9 @@ func (g *gssAPIWithMICCallback) auth(session []byte, user string, c packetConn, 
 	// See RFC 4462 section 3.3.
 	// OpenSSH supports Kerberos V5 mechanism only for GSS-API authentication,so I don't want to check
 	// selected mech if it is valid.
-	server := gssapiAnswers{c: c}
-	packet, err := server.next()
+	packet, err := c.readPacket()
 	if err != nil {
 		return authFailure, nil, err
-	}
-	if packet[0] != msgUserAuthGSSAPIResponse {
-		return server.end(packet)
 	}
 	userAuthGSSAPIResp := &userAuthGSSAPIResponse{}
 	if err := Unmarshal(packet, userAuthGSSAPIResp); err != nil {
@@ -821,18 +817,37 @@ func (g *gssAPIWithMICCallback) auth(session []byte, user string, c packetConn, 
 		if !needContinue {
 			break
 		}
-		packet, err = server.next()
+		packet, err = c.readPacket()
 		if err != nil {
 			return authFailure, nil, err
 		}
-		if packet[0] != msgUserAuthGSSAPIToken {
-			return server.end(packet)
+		switch packet[0] {
+		case msgUserAuthFailure:
+			var msg userAuthFailureMsg
+			if err := Unmarshal(packet, &msg); err != nil {
+				return authFailure, nil, err
+			}
+			if msg.PartialSuccess {
+				return authPartialSuccess, msg.Methods, nil
+			}
+			return authFailure, msg.Methods, nil
+		case msgUserAuthGSSAPIError:
+			userAuthGSSAPIErrorResp := &userAuthGSSAPIError{}
+			if err := Unmarshal(packet, userAuthGSSAPIErrorResp); err != nil {
+				return authFailure, nil, err
+			}
+			return authFailure, nil, fmt.Errorf("GSS-API Error:\n"+
+				"Major Status: %d\n"+
+				"Minor Status: %d\n"+
+				"Error Message: %q\n", userAuthGSSAPIErrorResp.MajorStatus, userAuthGSSAPIErrorResp.MinorStatus,
+				userAuthGSSAPIErrorResp.Message)
+		case msgUserAuthGSSAPIToken:
+			userAuthGSSAPITokenReq := &userAuthGSSAPIToken{}
+			if err := Unmarshal(packet, userAuthGSSAPITokenReq); err != nil {
+				return authFailure, nil, err
+			}
+			token = userAuthGSSAPITokenReq.Token
 		}
-		userAuthGSSAPITokenReq := &userAuthGSSAPIToken{}
-		if err := Unmarshal(packet, userAuthGSSAPITokenReq); err != nil {
-			return authFailure, nil, err
-		}
-		token = userAuthGSSAPITokenReq.Token
 	}
 	// Binding Encryption Keys.
 	// See RFC 4462 section 3.5.
@@ -846,51 +861,7 @@ func (g *gssAPIWithMICCallback) auth(session []byte, user string, c packetConn, 
 	})); err != nil {
 		return authFailure, nil, err
 	}
-	packet, err = server.next()
-	if err != nil {
-		return authFailure, nil, err
-	}
-	return server.end(packet)
-}
-
-// gssapiAnswers reads the answers of the server. The end of the method comes
-// after an error of GSS-API, so an error is only kept.
-type gssapiAnswers struct {
-	c   packetConn
-	err error
-}
-
-func (g *gssapiAnswers) next() ([]byte, error) {
-	for {
-		packet, err := g.c.readPacket()
-		if err != nil {
-			return nil, err
-		}
-		switch packet[0] {
-		case msgUserAuthGSSAPIError:
-			resp := &userAuthGSSAPIError{}
-			if err := Unmarshal(packet, resp); err != nil {
-				return nil, err
-			}
-			g.err = fmt.Errorf("GSS-API Error:\n"+
-				"Major Status: %d\n"+
-				"Minor Status: %d\n"+
-				"Error Message: %q\n", resp.MajorStatus, resp.MinorStatus, resp.Message)
-		case msgUserAuthGSSAPIErrTok:
-			g.err = cmp.Or(g.err, errors.New("ssh: the server refuses the GSS-API token"))
-		default:
-			return packet, nil
-		}
-	}
-}
-
-// end returns the result of the method, for a packet that carries no token.
-func (g *gssapiAnswers) end(packet []byte) (authResult, []string, error) {
-	result, methods, err := parseAuthResponse(packet)
-	if err == nil && result == authFailure {
-		err = g.err
-	}
-	return result, methods, err
+	return handleAuthResponse(c)
 }
 
 func (g *gssAPIWithMICCallback) method() string {
