@@ -6,6 +6,7 @@ package ssh
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
@@ -1268,8 +1269,8 @@ func (*PassphraseMissingError) Error() string {
 // ParseRawPrivateKey returns a private key from a PEM encoded private key. It supports
 // RSA, ECDSA, and Ed25519 private keys in PKCS#1, PKCS#8, OpenSSL, and OpenSSH
 // formats, and composite private keys in OpenSSH format, returned as
-// [*CompositePrivateKey]. If the private key is encrypted, it will return a
-// [PassphraseMissingError].
+// [*CompositePrivateKey]. The file of a security key gives an [*SKPrivateKey].
+// If the private key is encrypted, it will return a [PassphraseMissingError].
 func ParseRawPrivateKey(pemBytes []byte) (interface{}, error) {
 	block, _ := pem.Decode(pemBytes)
 	if block == nil {
@@ -1288,6 +1289,11 @@ func ParseRawPrivateKey(pemBytes []byte) (interface{}, error) {
 		return x509.ParsePKCS8PrivateKey(block.Bytes)
 	case "EC PRIVATE KEY":
 		return x509.ParseECPrivateKey(block.Bytes)
+	case "ENCRYPTED PRIVATE KEY":
+		if _, err := parseEncryptedPKCS8(block.Bytes); err != nil {
+			return nil, err
+		}
+		return nil, &PassphraseMissingError{}
 	case "OPENSSH PRIVATE KEY":
 		return parseOpenSSHPrivateKey(block.Bytes, unencryptedOpenSSHKey)
 	default:
@@ -1299,13 +1305,27 @@ func ParseRawPrivateKey(pemBytes []byte) (interface{}, error) {
 // passphrase from a PEM encoded private key. If the passphrase is wrong, it
 // will return x509.IncorrectPasswordError.
 func ParseRawPrivateKeyWithPassphrase(pemBytes, passphrase []byte) (interface{}, error) {
+	return ParseRawPrivateKeyWithPassphraseContext(context.Background(), pemBytes, passphrase)
+}
+
+// ParseRawPrivateKeyWithPassphraseContext is
+// [ParseRawPrivateKeyWithPassphrase] that stops when ctx is done. With a ctx
+// that can end, an OpenSSH key can take any number of bcrypt rounds.
+func ParseRawPrivateKeyWithPassphraseContext(ctx context.Context, pemBytes, passphrase []byte) (interface{}, error) {
 	block, _ := pem.Decode(pemBytes)
 	if block == nil {
 		return nil, errors.New("ssh: no key found")
 	}
 
-	if block.Type == "OPENSSH PRIVATE KEY" {
-		return parseOpenSSHPrivateKey(block.Bytes, passphraseProtectedOpenSSHKey(passphrase))
+	switch block.Type {
+	case "OPENSSH PRIVATE KEY":
+		return parseOpenSSHPrivateKey(block.Bytes, passphraseProtectedOpenSSHKey(ctx, passphrase))
+	case "ENCRYPTED PRIVATE KEY":
+		info, err := parseEncryptedPKCS8(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		return info.decrypt(passphrase)
 	}
 
 	if !encryptedBlock(block) || !x509.IsEncryptedPEMBlock(block) {
@@ -1348,7 +1368,7 @@ func ParseDSAPrivateKey(der []byte) (*dsa.PrivateKey, error) {
 	return nil, errors.New("ssh: DSA keys are not supported")
 }
 
-func unencryptedOpenSSHKey(cipherName, kdfName, kdfOpts string, privKeyBlock []byte) ([]byte, error) {
+func unencryptedOpenSSHKey(cipherName, kdfName, kdfOpts string, privKeyBlock, _ []byte) ([]byte, error) {
 	if kdfName != "none" || cipherName != "none" {
 		return nil, &PassphraseMissingError{}
 	}
@@ -1358,59 +1378,15 @@ func unencryptedOpenSSHKey(cipherName, kdfName, kdfOpts string, privKeyBlock []b
 	return privKeyBlock, nil
 }
 
-func passphraseProtectedOpenSSHKey(passphrase []byte) openSSHDecryptFunc {
-	return func(cipherName, kdfName, kdfOpts string, privKeyBlock []byte) ([]byte, error) {
+func passphraseProtectedOpenSSHKey(ctx context.Context, passphrase []byte) openSSHDecryptFunc {
+	return func(cipherName, kdfName, kdfOpts string, privKeyBlock, tag []byte) ([]byte, error) {
 		if kdfName == "none" || cipherName == "none" {
 			return nil, errors.New("ssh: key is not password protected")
 		}
 		if kdfName != "bcrypt" {
 			return nil, fmt.Errorf("ssh: unknown KDF %q, only supports %q", kdfName, "bcrypt")
 		}
-
-		var opts struct {
-			Salt   string
-			Rounds uint32
-		}
-		if err := Unmarshal([]byte(kdfOpts), &opts); err != nil {
-			return nil, err
-		}
-
-		// OpenSSH does not impose an upper bound on the bcrypt round count
-		// stored in the key file, but bcrypt_pbkdf cost is linear in rounds:
-		// the default is 16, ssh-keygen lets users pick anything up to
-		// INT_MAX. Cap at 2048 (128x the default, a few seconds of CPU) so
-		// that an oversized value in the file cannot tie up the caller for
-		// months.
-		const maxRounds = 1 << 11
-		if opts.Rounds > maxRounds {
-			return nil, fmt.Errorf("ssh: bcrypt KDF rounds %d exceed maximum %d", opts.Rounds, maxRounds)
-		}
-
-		k, err := bcrypt_pbkdf.Key(passphrase, []byte(opts.Salt), int(opts.Rounds), 32+16)
-		if err != nil {
-			return nil, err
-		}
-		key, iv := k[:32], k[32:]
-
-		c, err := aes.NewCipher(key)
-		if err != nil {
-			return nil, err
-		}
-		switch cipherName {
-		case "aes256-ctr":
-			ctr := cipher.NewCTR(c, iv)
-			ctr.XORKeyStream(privKeyBlock, privKeyBlock)
-		case "aes256-cbc":
-			if len(privKeyBlock)%c.BlockSize() != 0 {
-				return nil, fmt.Errorf("ssh: invalid encrypted private key length, not a multiple of the block size")
-			}
-			cbc := cipher.NewCBCDecrypter(c, iv)
-			cbc.CryptBlocks(privKeyBlock, privKeyBlock)
-		default:
-			return nil, fmt.Errorf("ssh: unknown cipher %q, only supports %q or %q", cipherName, "aes256-ctr", "aes256-cbc")
-		}
-
-		return privKeyBlock, nil
+		return openKeyFile(ctx, cipherName, kdfOpts, privKeyBlock, tag, passphrase)
 	}
 }
 
@@ -1458,7 +1434,7 @@ func passphraseProtectedOpenSSHMarshaler(passphrase []byte) openSSHEncryptFunc {
 
 const privateKeyAuthMagic = "openssh-key-v1\x00"
 
-type openSSHDecryptFunc func(CipherName, KdfName, KdfOpts string, PrivKeyBlock []byte) ([]byte, error)
+type openSSHDecryptFunc func(CipherName, KdfName, KdfOpts string, PrivKeyBlock, Tag []byte) ([]byte, error)
 type openSSHEncryptFunc func(PrivKeyBlock []byte) (ProtectedKeyBlock []byte, cipherName, kdfName, kdfOptions string, err error)
 
 type openSSHEncryptedPrivateKey struct {
@@ -1524,7 +1500,7 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		return nil, errors.New("ssh: multi-key files are not supported")
 	}
 
-	privKeyBlock, err := decrypt(w.CipherName, w.KdfName, w.KdfOpts, w.PrivKeyBlock)
+	privKeyBlock, err := decrypt(w.CipherName, w.KdfName, w.KdfOpts, w.PrivKeyBlock, w.Rest)
 	if err != nil {
 		if err, ok := err.(*PassphraseMissingError); ok {
 			pub, errPub := ParsePublicKey(w.PubKey)
@@ -1652,6 +1628,9 @@ func parseOpenSSHPrivateKey(key []byte, decrypt openSSHDecryptFunc) (crypto.Priv
 		}, nil
 	case KeyAlgoMLDSA44Ed25519, KeyAlgoMLDSA87P384:
 		return parseOpenSSHCompositePrivateKey(pk1.Keytype, pk1.Rest)
+	case KeyAlgoSKECDSA256, KeyAlgoSKECDSA384, KeyAlgoSKED25519:
+		// The check bytes come before the key.
+		return parseOpenSSHSKPrivateKey(w.PubKey, privKeyBlock[8:])
 	default:
 		return nil, errors.New("ssh: unhandled key type")
 	}
