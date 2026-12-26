@@ -32,6 +32,11 @@ func TestEveryCompressionLastsOverKeyExchanges(t *testing.T) {
 				t.Run(strconv.Itoa(i), func(t *testing.T) { echo(t, client, 2*megabyte) })
 			}
 			assert.NotSame(t, before, keysOf(client), "there was no key exchange")
+			stats := client.Conn.(CompressionStatsConnMetadata).CompressionStats()
+			assert.Greater(t, stats.ReadPlain, int64(8*megabyte), "the count goes on over a key exchange")
+			assert.Greater(t, stats.WrittenPlain, int64(8*megabyte))
+			assert.Positive(t, stats.Read)
+			assert.Positive(t, stats.Written)
 		})
 	}
 }

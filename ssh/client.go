@@ -113,7 +113,7 @@ func NewClientConn(c net.Conn, addr string, config *ClientConfig) (Conn, <-chan 
 // NewControlClientConn establishes an SSH connection over an OpenSSH
 // ControlMaster socket c in proxy mode.
 //
-// Note that this package only implements the client side of the multiplexing
+// This function only implements the client side of the multiplexing
 // protocol. The provided net.Conn must be a local, secure connection (such as a
 // Unix domain socket) connected to an already-running OpenSSH process acting as
 // the ControlMaster.
@@ -134,6 +134,15 @@ func NewControlClientConn(c net.Conn) (Conn, <-chan NewChannel, <-chan *Request,
 	}
 	conn.mux = newMux(conn.transport)
 	return conn, conn.mux.incomingChannels, conn.mux.incomingRequests, nil
+}
+
+// NewControlServerConn is the other side of a proxy mode connection. It serves an
+// ssh client over the socket of a ControlMaster, once the master accepted that
+// mode. The channels and the requests of the client come out of it.
+func NewControlServerConn(c net.Conn) (Conn, <-chan NewChannel, <-chan *Request) {
+	conn := &connection{sshConn: sshConn{conn: c}, transport: &controlProxyTransport{c}}
+	conn.mux = newMux(conn.transport)
+	return conn, conn.mux.incomingChannels, conn.mux.incomingRequests
 }
 
 // clientHandshake performs the client side key exchange. See RFC 4253 Section

@@ -50,6 +50,7 @@ type transport struct {
 
 	// authenticated is set once the user is authenticated. A delayed compression starts with it.
 	authenticated atomic.Bool
+	compressed    compressionStats
 }
 
 // packetCipher represents a combination of SSH encryption/MAC
@@ -95,13 +96,13 @@ func (t *transport) prepareKeyChange(algs *NegotiatedAlgorithms, kexResult *kexR
 	if err != nil {
 		return err
 	}
-	t.reader.pendingKeyChange <- newCompressedCipher(ciph, algs.Read.compression, &t.authenticated)
+	t.reader.pendingKeyChange <- newCompressedCipher(ciph, algs.Read.compression, &t.authenticated, &t.compressed)
 
 	ciph, err = newPacketCipher(t.writer.dir, algs.Write, kexResult)
 	if err != nil {
 		return err
 	}
-	t.writer.pendingKeyChange <- newCompressedCipher(ciph, algs.Write.compression, &t.authenticated)
+	t.writer.pendingKeyChange <- newCompressedCipher(ciph, algs.Write.compression, &t.authenticated, &t.compressed)
 
 	return nil
 }

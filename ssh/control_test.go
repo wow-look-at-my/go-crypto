@@ -9,6 +9,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/cryptobyte"
 )
 
 func TestControlClientHandshake(t *testing.T) {
@@ -163,6 +165,66 @@ func TestControlClientHandshake(t *testing.T) {
 				t.Fatalf("got err %q; want no err", err)
 			}
 		})
+	}
+}
+
+// A master that accepted the proxy mode serves the client from then on.
+func TestControlServerConn(t *testing.T) {
+	theirs, ours, err := netPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer theirs.Close()
+	defer ours.Close()
+	go func() {
+		// The request of the client is the version and the mode, and the answer the same.
+		for range 2 {
+			if _, _, err := controlProxyReadMessage(ours); err != nil {
+				return
+			}
+		}
+		for _, words := range [][]uint32{{0x00000001, 4}, {0x8000000f, controlProxyRequestID}} {
+			_ = controlProxyWritePacket(ours, func(b *cryptobyte.Builder) {
+				for _, word := range words {
+					b.AddUint32(word)
+				}
+			})
+		}
+		conn, channels, requests := NewControlServerConn(ours)
+		defer conn.Close()
+		go DiscardRequests(requests)
+		for asked := range channels {
+			channel, requests, err := asked.Accept()
+			if err != nil {
+				return
+			}
+			go DiscardRequests(requests)
+			go func() {
+				_, _ = io.Copy(channel, channel)
+				_ = channel.Close()
+			}()
+		}
+	}()
+	conn, channels, requests, err := NewControlClientConn(theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(conn, channels, requests)
+	defer client.Close()
+	channel, answers, err := client.OpenChannel("echo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go DiscardRequests(answers)
+	if _, err := channel.Write([]byte("over the socket")); err != nil {
+		t.Fatal(err)
+	}
+	if err := channel.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(channel)
+	if err != nil || string(got) != "over the socket" {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
 
